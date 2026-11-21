@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState, useEffect, useCallback } from "react";
+import ConnectionSummary from "@/components/ConnectionSummary";
 import { useParams, useRouter } from "next/navigation";
 import { getIntegration, listConnectorRevisions, checkpointConnector, restoreConnectorRevision, ConnectorRevision, enableIntegration, disableIntegration, deleteIntegration, testIntegration, attachIntegrationKey, downloadIntegrationServer, eligibilitySummary, eligibilityReasonLabel } from "@/lib/api";
 
@@ -140,6 +141,7 @@ export default function IntegrationDetailPage() {
 
       {!mcp.is_enabled && !canEnable && <p role="note">Enable becomes available after this revision passes validation. Use Run Test. If the API path has changed, <Link href="/dashboard/integrations/create">build from the current definition</Link>.</p>}
       {testStatus && <p role="status">{testStatus}</p>}
+      <ConnectionSummary mcpId={mcpId} />
       {mcp.operation_eligibility?.some(op => !op.allowed) && (
         <div className="glass-card" style={{ padding: 20, marginBottom: 24 }} role="note">
           <strong>Some tools aren’t ready to use</strong>

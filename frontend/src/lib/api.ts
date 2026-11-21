@@ -589,6 +589,33 @@ export async function listIntegrations() {
   return apiFetch<{ integrations: Integration[]; count: number }>("/integrations");
 }
 
+export type SetupSummary = {
+  mcp_id: string;
+  name?: string;
+  q1_account_and_workspace: Record<string, string>;
+  q2_operations_and_permissions: { operations: Array<{ name: string; description: string; kind: string; tested: boolean; tested_scope?: string }>; permissions_needed: string[] | string };
+  q3_definitions_and_testing: { source: string; source_uri?: string; operations_tested: number; operations_total: number; note: string };
+  q4_discovery_and_invocation: { can_discover: string[]; can_invoke: string };
+  q5_update_disconnect_revoke: Record<string, string>;
+};
+
+export async function getSetupSummary(mcpId: string) {
+  return apiFetch<SetupSummary>(`/integrations/${mcpId}/setup-summary`);
+}
+
+export type RunTimeline = {
+  run_id: string;
+  state: string;
+  entries: Array<{ at: string; event_id?: string; what: string; task_id?: string; state?: string; message?: string; details?: unknown }>;
+  outputs: Array<Record<string, string>>;
+  needs_from_you: Array<{ task_id: string; action: string }> | null;
+  elapsed_hint?: string;
+};
+
+export async function getRunTimeline(runId: string) {
+  return apiFetch<RunTimeline>(`/workflows/${runId}/timeline`);
+}
+
 export async function getIntegration(mcpId: string) {
   return apiFetch<Integration & { tools: IntegrationTool[];
                                   operation_eligibility?: OperationEligibility[] }>(

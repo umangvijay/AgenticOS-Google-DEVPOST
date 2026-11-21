@@ -2,6 +2,7 @@
 
 import { useId, useState, type ReactNode } from "react";
 import RunElapsed from "@/components/RunElapsed";
+import RunTimelinePanel from "@/components/RunTimelinePanel";
 import Link from "next/link";
 import { Activity, ChevronRight, ChevronsUpDown, FileText, Folder, Link2, PanelRightClose, Plus } from "lucide-react";
 import type { WorkflowEvent, WorkflowRun } from "@/lib/api";
@@ -57,6 +58,7 @@ export default function WorkspaceExecutionCard({ turns, events, onClose, onInspe
         <span className="execution-progress">{tasks.length ? `${done}/${tasks.length} steps` : ["COMPLETED", "FAILED", "CANCELLED", "EXPIRED", "NEEDS_REVIEW"].includes(run?.status || "") ? "No steps recorded" : "Waiting for steps"}</span>
       </div>
       {run && <RunElapsed run={run} events={runEvents} />}
+      {run && <RunTimelinePanel runId={run.run_id} />}
       <details className="execution-section" key={`activity-${run?.run_id}`}>
         <summary><span>Activity</span><span className="execution-count">{tasks.length || runEvents.length}</span><ChevronRight size={15} className="disclosure-chevron" /></summary>
         <ExecutionTimeline events={runEvents} tasks={tasks} compact />

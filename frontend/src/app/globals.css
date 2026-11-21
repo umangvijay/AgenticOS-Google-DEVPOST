@@ -2191,3 +2191,19 @@ details[open] > summary > .disclosure-chevron { transform: rotate(90deg); }
 button.recent-toggle { display:flex; align-items:center; justify-content:space-between; width:100%; background:transparent; border:0; color:var(--text-secondary); cursor:pointer; }
 button.recent-toggle:hover { color:var(--text-primary); }
 .run-elapsed { font-variant-numeric:tabular-nums; color:var(--text-secondary); }
+
+/* §4.6/§4.4 — connection summary + run timeline panel */
+.connection-summary { margin: 12px 0 24px; border: 1px solid var(--border-primary); border-radius: 10px; padding: 12px 16px; background: var(--bg-secondary, transparent); }
+.connection-summary summary { cursor: pointer; font-weight: 600; }
+.connection-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 12px; }
+.connection-summary-grid h4 { margin: 0 0 6px; font-size: 14px; }
+.connection-summary-grid ul { margin: 0; padding-left: 18px; }
+.connection-tested { color: var(--accent); }
+.connection-untested { color: var(--text-secondary); font-style: italic; }
+.connection-summary-error { color: var(--danger, #c0392b); }
+.run-timeline-panel { margin: 10px 0; border-top: 1px dashed var(--border-primary); padding-top: 10px; }
+.run-timeline-panel h3 { margin: 0 0 6px; font-size: 14px; }
+.run-timeline-state strong { text-transform: capitalize; }
+.run-timeline-needs { margin: 6px 0; padding-left: 18px; }
+.run-timeline-outputs ul { margin: 4px 0; padding-left: 18px; }
+.run-timeline-message { color: var(--text-secondary); }

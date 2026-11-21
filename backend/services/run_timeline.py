@@ -119,6 +119,7 @@ async def build_timeline(repo, run_id: str, limit: int = 200) -> Optional[Dict[s
         etype = str(e.get("type") or "")
         entry = {
             "at": str(e.get("timestamp") or e.get("created_at") or ""),
+            "event_id": str(e.get("event_id") or ""),
             "what": _READABLE_EVENT.get(etype, etype.replace("_", " ").title()),
             "task_id": e.get("task_id"),
             "state": _TASK_STATE_MAP.get(str(e.get("status") or "").upper())

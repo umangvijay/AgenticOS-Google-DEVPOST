@@ -628,6 +628,24 @@ async def get_workflow(
     return await _owned_run(factory, run_id, user)
 
 
+@router.get("/{run_id}/timeline")
+async def get_run_timeline(
+    run_id: str, request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    """§3.6: the readable action timeline — what happened, where the
+    output is, and what the run needs from the user. Seven user-facing
+    states; raw diagnostics stay under Details with secrets redacted."""
+    factory = _get_factory(request)
+    run = await factory.workflow_repo.get_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    if run.get("user_id") != user.user_id and not user.is_admin():
+        raise HTTPException(status_code=403, detail="Access denied")
+    from backend.services.run_timeline import build_timeline
+    return await build_timeline(factory.workflow_repo, run_id)
+
+
 @router.get("/{run_id}/events")
 async def stream_events(
     run_id: str, request: Request,

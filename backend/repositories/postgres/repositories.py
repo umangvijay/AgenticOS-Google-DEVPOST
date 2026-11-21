@@ -591,6 +591,18 @@ class PostgresMCPRepository(PostgresConnectorContract, _Base):
             "UPDATE pg_mcps SET is_public=$2, updated_at=now() WHERE id=$1",
             mcp_id, public)
 
+    async def update_mcp(self, mcp_id: str, updates: dict) -> None:
+        """§3.3: manifest field updates. The manifest columns carry the
+        fixed contract; extension fields (workspace sharing) live in
+        contract_metadata and pass through _shape verbatim."""
+        if not updates:
+            return
+        await self.db.execute(
+            """UPDATE pg_mcps SET contract_metadata =
+                 COALESCE(contract_metadata, '{}'::jsonb) || $2::jsonb,
+               updated_at=now() WHERE id=$1""",
+            mcp_id, _json(updates))
+
     async def list_public_mcps(self) -> List[Dict[str, Any]]:
         rows = await self.db.fetch_all(
             "SELECT * FROM pg_mcps WHERE is_public AND enabled "

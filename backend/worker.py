@@ -1101,6 +1101,7 @@ if __name__ == "__main__":
         tool_router = ToolRouter(
             factory.mcp_repo, tool_policy, approvals_engine,
             factory.idempotency_repo, secrets_repo=factory.secrets_repo,
+            org_repo=getattr(factory, 'org_repo', None),
         )
 
         # Agent factory

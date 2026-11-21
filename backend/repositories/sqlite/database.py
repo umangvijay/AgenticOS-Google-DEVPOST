@@ -1520,6 +1520,7 @@ class DatabaseManager:
         await self._migrate_memory_lifecycle()
         await self._migrate_experiment_manifest()
         await self._migrate_agent_task_contract_columns()
+        await self._migrate_mcp_sharing_columns()
         await self._migrate_memory_governance_columns()
         await self._connection.commit()
         logger.info("Database schema migration complete")
@@ -1536,6 +1537,18 @@ class DatabaseManager:
             if column not in cols:
                 await self._connection.execute(
                     f"ALTER TABLE schedules ADD COLUMN {column} {ddl}")
+
+    async def _migrate_mcp_sharing_columns(self) -> None:
+        """§3.3: connector sharing lives on the manifest — sharing a
+        connector with the workspace is not credential sharing."""
+        cursor = await self._connection.execute("PRAGMA table_info(mcps)")
+        cols = {row[1] for row in await cursor.fetchall()}
+        for column, ddl in (
+                ("shared_with_org", "INTEGER NOT NULL DEFAULT 0"),
+                ("organization_id", "TEXT")):
+            if column not in cols:
+                await self._connection.execute(
+                    f"ALTER TABLE mcps ADD COLUMN {column} {ddl}")
 
     async def _migrate_memory_governance_columns(self) -> None:
         """Phase 16 v37: the governed-memory record columns."""

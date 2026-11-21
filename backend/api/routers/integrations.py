@@ -560,6 +560,170 @@ async def get_health(
 #  SHARED CATALOG (audit §9: "publish user-built MCPs — one ACL away")
 # ══════════════════════════════════════════════════════════════════
 
+# ══════════════════════════════════════════════════════════════════
+#  §3.3 — WORKSPACE SHARING (connector sharing ≠ credential sharing)
+# ══════════════════════════════════════════════════════════════════
+
+@router.post("/{mcp_id}/share-org")
+async def share_with_org(
+    mcp_id: str, request: Request,
+    user: AuthenticatedUser = Depends(require_not_viewer),
+):
+    """Share a connector with the owning workspace's organization.
+
+    Colleagues in the SAME organization may then discover and invoke it —
+    under their OWN authority, with credentials resolved from the Vault at
+    execution time. Sharing never copies a secret to the colleague."""
+    check_rate_limit(f"user:{user.user_id}", "general")
+    factory = _get_factory(request)
+    mcp = await factory.mcp_repo.get_mcp(mcp_id)
+    if not mcp or mcp.get("owner") != user.user_id:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    org_id = user_org_id(factory, user.user_id)
+    if not org_id:
+        raise HTTPException(status_code=400,
+                            detail="You are not in a workspace organization to share with")
+    await factory.mcp_repo.update_mcp(mcp_id, {
+        "shared_with_org": True, "organization_id": org_id})
+    await factory.audit_repo.log_event({
+        "event_type": "MCP_SHARED_WITH_ORG",
+        "actor_id": user.user_id, "actor_type": "USER",
+        "resource_id": mcp_id,
+        "details": {"organization_id": org_id, "name": mcp.get("name")},
+    })
+    return {"mcp_id": mcp_id, "shared_with_org": True,
+            "organization_id": org_id,
+            "who_can_invoke": "members of your workspace organization",
+            "credentials": "stay in the Vault; never copied to colleagues"}
+
+
+@router.post("/{mcp_id}/unshare-org")
+async def unshare_with_org(
+    mcp_id: str, request: Request,
+    user: AuthenticatedUser = Depends(require_not_viewer),
+):
+    """Revoke workspace sharing. Colleagues' invocations fail at the next
+    dispatch (revocation takes effect at invocation time)."""
+    check_rate_limit(f"user:{user.user_id}", "general")
+    factory = _get_factory(request)
+    mcp = await factory.mcp_repo.get_mcp(mcp_id)
+    if not mcp or (mcp.get("owner") != user.user_id and not user.is_admin()):
+        raise HTTPException(status_code=404, detail="Integration not found")
+    await factory.mcp_repo.update_mcp(mcp_id, {
+        "shared_with_org": False})
+    await factory.audit_repo.log_event({
+        "event_type": "MCP_UNSHARED",
+        "actor_id": user.user_id, "actor_type": "USER",
+        "resource_id": mcp_id, "details": {},
+    })
+    return {"mcp_id": mcp_id, "shared_with_org": False}
+
+
+def user_org_id(factory, user_id: str):
+    """The user's primary organization, if any."""
+    import asyncio
+    org_repo = getattr(factory, "org_repo", None)
+    if org_repo is None:
+        return None
+    try:
+        memberships = asyncio.get_event_loop().run_until_complete(
+            org_repo.list_orgs_for_user(user_id))
+        for m in memberships or []:
+            if (m or {}).get("org_id"):
+                return m["org_id"]
+    except Exception:
+        pass
+    return None
+
+
+@router.get("/{mcp_id}/setup-summary")
+async def setup_summary(
+    mcp_id: str, request: Request,
+    user: AuthenticatedUser = Depends(get_current_user),
+):
+    """§3.3: the five plain-language answers about this connection — which
+    account/workspace uses it, what it can do and which permissions that
+    needs, where its definitions came from and what was actually tested,
+    who can discover and invoke it, and what happens on update/disconnect."""
+    factory = _get_factory(request)
+    mcp = await factory.mcp_repo.get_mcp(mcp_id)
+    if not mcp:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    if mcp.get("owner") != user.user_id and not (
+            mcp.get("shared_with_org") and user.is_admin()):
+        if mcp.get("owner") != user.user_id and not mcp.get("shared_with_org"):
+            raise HTTPException(status_code=404, detail="Integration not found")
+    cached = await factory.mcp_repo.get_cached_tools(mcp_id)
+    tools = []
+    tested_count = 0
+    for t in cached or []:
+        raw = t if isinstance(t, dict) else t.model_dump(mode="json")
+        op = raw.get("operation") or {}
+        ev = op.get("_validation") or {}
+        tested = bool(ev.get("status") == "passed")
+        tested_count += 1 if tested else 0
+        tools.append({
+            "name": raw.get("tool_name") or raw.get("name"),
+            "description": raw.get("description") or "",
+            "kind": op.get("kind") or "http",
+            "tested": tested,
+            "tested_scope": ev.get("scope") or "",
+        })
+    provenance = {
+        "official_spec": "the provider's own OpenAPI specification",
+        "extracted_docs": "the provider's published documentation",
+        "inferred_description": "an AI-assisted description of the app (not the provider itself)",
+    }.get(str(mcp.get("spec_provenance")), str(mcp.get("spec_provenance") or "unknown"))
+    summary = {
+        "mcp_id": mcp_id,
+        "name": mcp.get("name"),
+        "q1_account_and_workspace": {
+            "connector_owner": mcp.get("owner"),
+            "organization_id": mcp.get("organization_id"),
+            "credentials_account": (
+                "your connected account's credential, resolved from the Vault "
+                "at execution time" if (mcp.get("auth") or {}).get("type") not in (None, "NONE")
+                else "no external credential — the connector is public/no-auth"),
+            "workspace_scope": ("this connector is shared with the workspace "
+                                "organization" if mcp.get("shared_with_org")
+                                else "private to the owner"),
+        },
+        "q2_operations_and_permissions": {
+            "operations": tools,
+            "permissions_needed": (
+                [str(s) for s in (mcp.get("scopes") or [])]
+                or ("no elevated scopes — read/write only what the operations "
+                    "themselves touch")),
+        },
+        "q3_definitions_and_testing": {
+            "source": provenance,
+            "source_uri": mcp.get("source_uri"),
+            "operations_tested": tested_count,
+            "operations_total": len(tools),
+            "note": ("only operations with passing validation evidence are "
+                     "dispatchable; the rest stay blocked until tested"),
+        },
+        "q4_discovery_and_invocation": {
+            "can_discover": ["the connector owner"]
+            + (["members of the shared workspace organization"]
+               if mcp.get("shared_with_org") else [])
+            + (["the shared catalog (published)"] if mcp.get("is_public") else []),
+            "can_invoke": "the same set — discovery never outruns invocation",
+        },
+        "q5_update_disconnect_revoke": {
+            "update": ("updates land as NEW revisions; the last known-good "
+                       "revision stays available and workflows show which "
+                       "revision they used"),
+            "disconnect_or_revoke": ("the next invocation fails with a named "
+                                     "blocked state — including scheduled "
+                                     "runs; nothing silently falls back"),
+            "existing_workflows": ("runs referencing this connector pause at "
+                                   "the affected step with the fix named"),
+        },
+    }
+    return summary
+
+
 @router.post("/{mcp_id}/publish")
 async def publish_integration(
     mcp_id: str, request: Request,

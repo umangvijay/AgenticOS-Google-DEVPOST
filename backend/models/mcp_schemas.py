@@ -119,6 +119,13 @@ class MCPManifest(BaseModel):
     owner: str = "system"
     is_enabled: bool = True
     is_public: bool = False   # listed in the shared catalog (verified tier only)
+    # §3.3: connector sharing is SEPARATE from credential sharing. A
+    # shared connector is discoverable and invokable by members of the
+    # owning workspace's organization; every invocation still runs under
+    # the CALLER's authority and resolves credentials through the Vault
+    # at execution time (never copied to the colleague).
+    organization_id: Optional[str] = None
+    shared_with_org: bool = False
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 

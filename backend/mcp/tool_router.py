@@ -86,12 +86,29 @@ def _as_tool(t: Any) -> CachedToolDefinition:
 
 
 class ToolRouter:
-    def __init__(self, mcp_repo: MCPRepository, policy: ToolPolicy, approvals_engine: Optional[ApprovalsEngine] = None, idempotency_repo=None, secrets_repo=None):
+    def __init__(self, mcp_repo: MCPRepository, policy: ToolPolicy, approvals_engine: Optional[ApprovalsEngine] = None, idempotency_repo=None, secrets_repo=None, org_repo=None):
         self.mcp_repo = mcp_repo
         self.policy = policy
         self.approvals_engine = approvals_engine
         self.idempotency_guard = IdempotencyGuard(idempotency_repo) if idempotency_repo else None
         self.secrets_repo = secrets_repo
+        self.org_repo = org_repo
+
+    async def _can_access_connector(self, manifest, user_id: str) -> bool:
+        """§3.3: owner, system, or an org colleague when the connector is
+        explicitly shared with the workspace. Discovery and invocation use
+        the SAME predicate — discovery never outruns invocation."""
+        owner = manifest.get("owner")
+        if owner in (user_id, "system"):
+            return True
+        if manifest.get("shared_with_org") and manifest.get("organization_id"):
+            org_repo = getattr(self, "org_repo", None)
+            if org_repo is not None:
+                role = await org_repo.get_member_role(
+                    manifest["organization_id"], user_id)
+                if role:
+                    return True
+        return False
 
     async def get_tool_catalog(self, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
         tools = await self.mcp_repo.get_cached_tools()
@@ -106,7 +123,7 @@ class ToolRouter:
                 mcp = manifests[tool.mcp_id]
                 if mcp is None:
                     continue
-                if user_id and mcp.owner not in (user_id, "system"):
+                if user_id and not await self._can_access_connector(mcp.model_dump(mode="json"), user_id):
                     continue
                 if not mcp.is_enabled:
                     continue
@@ -136,7 +153,8 @@ class ToolRouter:
         mcp = _as_manifest(mcp_raw)
 
         user_id = (context or {}).get("user_id")
-        if not user_id or mcp.owner not in (user_id, "system"):
+        if not user_id or not await self._can_access_connector(
+                mcp.model_dump(mode="json"), user_id):
             raise ToolRouterError("Integration is not accessible to this user")
 
         cached_tools = await self.mcp_repo.get_cached_tools(mcp_id)
@@ -381,8 +399,20 @@ class ToolRouter:
         mcp_id, _tool_name = agent_tool_name.split("__", 1)
         manifest = await self.mcp_repo.get_mcp(mcp_id)
         user_id = (context or {}).get("user_id")
-        if not manifest or not user_id or manifest.get("owner") not in (user_id, "system"):
+        if not manifest or not user_id:
             raise ToolRouterError("Integration is not accessible to this user")
+        if manifest.get("owner") not in (user_id, "system"):
+            # §3.3: an authorized colleague may invoke a connector shared
+            # with their workspace — the caller's OWN authority still
+            # travels with the call and credentials resolve from the Vault
+            # at execution time (sharing is never credential copying).
+            if not manifest.get("shared_with_org"):
+                raise ToolRouterError("Integration is not accessible to this user")
+            org_id = manifest.get("organization_id")
+            org_repo = getattr(self, "org_repo", None)
+            role = await org_repo.get_member_role(org_id, user_id) if (org_repo and org_id) else None
+            if not role:
+                raise ToolRouterError("Integration is not accessible to this user")
         status = circuit_breaker.get_status(mcp_id)
         if status.get("state") == "OPEN":
             raise ToolRouterError("BLOCKED_UPSTREAM_OUTAGE")

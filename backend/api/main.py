@@ -300,6 +300,7 @@ async def startup_event():
     tool_router = ToolRouter(
         factory.mcp_repo, tool_policy, approvals_engine,
         factory.idempotency_repo, secrets_repo=factory.secrets_repo,
+        org_repo=getattr(factory, 'org_repo', None),
     )
     
     app.state.tool_router = tool_router

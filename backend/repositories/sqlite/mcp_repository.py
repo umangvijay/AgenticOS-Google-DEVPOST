@@ -161,6 +161,25 @@ class SQLiteMCPRepository(BaseMCPRepository):
         await self.db.commit()
         return cursor.rowcount > 0
 
+    async def update_mcp(self, mcp_id: str, updates: dict) -> None:
+        """§3.3: field updates for workspace-sharing state (and any other
+        manifest field the storage layer can carry)."""
+        allowed = {"shared_with_org", "organization_id"}
+        sets, args = [], []
+        for key, value in (updates or {}).items():
+            if key not in allowed:
+                continue
+            sets.append(f"{key} = ?")
+            args.append(1 if value is True else (0 if value is False else value))
+        if not sets:
+            return
+        sets.append("updated_at = ?")
+        args.append(datetime.now(timezone.utc).isoformat())
+        args.append(mcp_id)
+        await self.db.execute(
+            f"UPDATE mcps SET {', '.join(sets)} WHERE mcp_id = ?", tuple(args))
+        await self.db.commit()
+
     async def delete_mcp(self, mcp_id: str) -> bool:
         conn = await self.db.connection()
         # Cascade deletes mcp_tools via FK

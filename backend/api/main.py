@@ -171,6 +171,12 @@ app.include_router(inbox_router, prefix="/api/v1")
 app.include_router(link_previews_router, prefix="/api/v1")
 app.include_router(agents_router, prefix="/api/v1")
 
+# ── Independent MCP client surface (§3.1.2) ───────────────────────
+# Mounted AFTER the routers so API routes keep precedence; the ASGI
+# wrapper performs auth/tenant resolution per request.
+from backend.mcp.connector_mcp_server import ConnectorMCPASGI, mount_path
+app.mount(mount_path(), ConnectorMCPASGI(), name="connector-mcp")
+
 
 
 # ── Security Headers Middleware ───────────────────────────────────
@@ -298,6 +304,13 @@ async def startup_event():
     
     app.state.tool_router = tool_router
 
+    # 4b. Independent MCP client surface: forged connectors become real
+    # MCP servers at /api/v1/mcp/{mcp_id} (§3.1.2) — same auth, tenant
+    # isolation, and revocation-at-invocation semantics as the workspace.
+    from backend.mcp import connector_mcp_server
+    connector_mcp_server.configure(factory)
+    await connector_mcp_server.start()
+
     # 5. Initialize AgentFactory
     from backend.agents.agent_factory import AgentFactory
     from backend.services.runtime_snapshot import RuntimeSnapshotRegistry
@@ -336,6 +349,8 @@ async def startup_event():
 @app.on_event("shutdown")
 async def shutdown_event():
     logger.info("Shutting down...")
+    from backend.mcp import connector_mcp_server
+    await connector_mcp_server.stop()
     factory = getattr(app.state, "factory", None)
     if factory:
         await factory.shutdown()

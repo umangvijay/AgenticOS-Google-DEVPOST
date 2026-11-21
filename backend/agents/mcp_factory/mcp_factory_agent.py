@@ -110,13 +110,38 @@ class MCPFactoryAgent:
                 from backend.services.standalone_build import build_compute_connector
                 return await build_compute_connector(self.mcp_repo, user_id=user_id,
                     source=source, name=name, build_id=build_id)
-            if method == "website" or (
+            # §3.2.4: prefer the authoritative definition. The planner may
+            # pre-classify a bare origin as a website; before falling back
+            # to browser tools, probe the origin for a well-known OpenAPI
+            # spec and build the HTTP connector from the real spec when one
+            # is served. An EXPLICIT browser request (browser tools,
+            # playwright, …) never gets re-routed.
+            _EXPLICIT_BROWSER = ("browser tools", "browser mcp", "website mcp",
+                                 "playwright", "no openapi", "no public api",
+                                 "without an api", "without api")
+            lowered_source = (source or "").lower()
+            discovered: Optional[tuple] = None
+            if (method in ("prompt", "url", "website")
+                    and not any(p in lowered_source for p in _EXPLICIT_BROWSER)):
+                spec_url = source if str(source).startswith("http") else default_start_url(source, "")
+                if spec_url.startswith("http") and "example.com" not in spec_url:
+                    await self._log(build_id, f"Probing {spec_url} for an API definition", logs)
+                    try:
+                        discovered = await self._try_well_known_specs(spec_url, logs, build_id)
+                    except Exception as exc:
+                        await self._log(build_id, f"API-definition probe failed ({exc})", logs)
+            if discovered is not None:
+                # The connector's operations come from a spec retrieved at a
+                # URL — provenance is that retrieval, not the planner's guess.
+                method = "url"
+                spec_text, source_uri = discovered
+            elif method == "website" or (
                 method in ("prompt", "url")
                 and looks_like_website_without_api(source, url=source if str(source).startswith("http") else None)
             ):
                 return await self._build_website(user_id=user_id, source=source, name=name, build_id=build_id, logs=logs)
-
-            spec_text, source_uri = await self._ingest(method, source, logs, build_id, name=name)
+            else:
+                spec_text, source_uri = await self._ingest(method, source, logs, build_id, name=name)
             await self._log(build_id, "Parsing OpenAPI specification", logs)
             model = self.parser.parse_text(spec_text)
             if not model.operations:
@@ -520,25 +545,33 @@ class MCPFactoryAgent:
             for _ in range(6):
                 self.parser._validate_ssrf(url)
                 for attempt in range(3):
-                    async with client.stream("GET", url) as response:
-                        if response.status_code in (429, 502, 503, 504) and attempt < 2:
-                            await asyncio.sleep(0.5 * (2 ** attempt))
-                            continue
-                        if response.status_code in (301, 302, 303, 307, 308):
-                            location = response.headers.get("location")
-                            if not location:
-                                raise ValueError("Documentation redirect has no destination")
-                            url = urljoin(url, location)
-                            break
-                        response.raise_for_status()
-                        chunks = []
-                        size = 0
-                        async for chunk in response.aiter_bytes():
-                            size += len(chunk)
-                            if size > 20 * 1024 * 1024:
-                                raise ValueError("Specification exceeds the 20 MB limit")
-                            chunks.append(chunk)
-                        return b"".join(chunks).decode("utf-8-sig")
+                    try:
+                        async with client.stream("GET", url) as response:
+                            if response.status_code in (429, 502, 503, 504) and attempt < 2:
+                                await asyncio.sleep(0.5 * (2 ** attempt))
+                                continue
+                            if response.status_code in (301, 302, 303, 307, 308):
+                                location = response.headers.get("location")
+                                if not location:
+                                    raise ValueError("Documentation redirect has no destination")
+                                url = urljoin(url, location)
+                                break
+                            response.raise_for_status()
+                            chunks = []
+                            size = 0
+                            async for chunk in response.aiter_bytes():
+                                size += len(chunk)
+                                if size > 20 * 1024 * 1024:
+                                    raise ValueError("Specification exceeds the 20 MB limit")
+                                chunks.append(chunk)
+                            return b"".join(chunks).decode("utf-8-sig")
+                    except httpx.TransportError as exc:
+                        # Transient network failure (DNS blip, connection reset,
+                        # timeout) — bounded retry, then surface a named error.
+                        if attempt >= 2:
+                            raise ValueError(
+                                f"Could not reach {url} after 3 attempts: {exc}") from exc
+                        await asyncio.sleep(0.5 * (2 ** attempt))
             raise ValueError("Too many documentation redirects")
 
     def _parse_or_none(self, content: str):

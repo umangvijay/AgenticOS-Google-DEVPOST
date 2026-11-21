@@ -10,6 +10,8 @@ Routes:
   GET  /data            → the current shop items (mutable via PUT)
   PUT  /data            → replace the items (§2.6: change data after forge)
   GET  /gen-code?q=...  → fresh verification code for that query
+  GET  /openapi.json    → machine-readable API definition (Phase 3 §3.1.2:
+                          forge from an API definition, not a website)
   GET  /health          → { up: true, items: N }
 
 The RESULT CODE is derived ONLY from data the site generates after the
@@ -51,7 +53,8 @@ def _fresh_code(q):
         _COUNTER["n"] += 1
         n = _COUNTER["n"]
     stamp = int(time.time() * 1000)
-    digest = hmac.new(_SECRET, str(q) + "|" + str(n) + "|" + str(stamp), hashlib.sha256).hexdigest()[:10]
+    msg = (str(q) + "|" + str(n) + "|" + str(stamp)).encode("utf-8")
+    digest = hmac.new(_SECRET, msg, hashlib.sha256).hexdigest()[:10]
     return "CODE-" + digest[:4].upper() + "-" + digest[4:8].upper() + "-" + str(n).zfill(3)
 
 
@@ -93,13 +96,40 @@ _PAGE = """<!doctype html><html><head><meta charset="utf-8">
 </body></html>"""
 
 
+_OPENAPI_SPEC = {
+    "openapi": "3.0.3",
+    "info": {"title": "Controlled Shop API", "version": "1.0.0",
+             "description": "Machine-readable definition for the controlled shop test service."},
+    "servers": [{"url": "http://sandtable-controlled-site:8777"}],
+    "paths": {
+        "/data": {"get": {
+            "operationId": "listData",
+            "summary": "List the current shop items",
+            "responses": {"200": {"description": "The shop items array"}}}},
+        "/gen-code": {"get": {
+            "operationId": "genCode",
+            "summary": "Generate a fresh verification code for a query",
+            "parameters": [{"name": "q", "in": "query", "required": True,
+                            "schema": {"type": "string"}}],
+            "responses": {"200": {"description": "A fresh verification code"}}}},
+    },
+}
+
+
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
     def do_GET(self):
         parsed = urlparse(self.path)
-        if parsed.path == "/data":
+        if parsed.path == "/openapi.json":
+            body = json.dumps(_OPENAPI_SPEC).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif parsed.path == "/data":
             body = json.dumps(_SHOP_DATA["items"]).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

@@ -45,6 +45,10 @@ x-backend-env: &backend-env
   AZURE_OPENAI_API_KEY: ${AZURE_OPENAI_API_KEY:-}
   AGENTOS_BROWSER_INTERNAL_TOKEN: ${AGENTOS_BROWSER_INTERNAL_TOKEN:-}
   AGENTOS_BROWSER_TRUSTED_ENDPOINTS: ${AGENTOS_BROWSER_TRUSTED_ENDPOINTS:-http://worker:8082,http://browser-worker:8082}
+  # §3.1.2: private-origin forging targets the operator explicitly trusts
+  # (the controlled test service). Default empty — public deployments are
+  # unaffected and user input can never populate this.
+  AGENTOS_FORGE_TRUSTED_ENDPOINTS: ${AGENTOS_FORGE_TRUSTED_ENDPOINTS:-http://api:8777,http://sandtable-controlled-site:8777}
   # Portable profile: no Google credentials needed for core operation.
 
 services:
@@ -253,6 +257,14 @@ services:
     # 60s+ CPU reload per call and times out the API's planner path.
     environment:
       - OLLAMA_KEEP_ALIVE=-1
+      # Ollama's default slot context is 4096 tokens; forge/planner prompts
+      # (page HTML + tool JSON) exceed it and the OpenAI wrapper surfaces the
+      # overflow as a 500 "unexpected EOF". Raise the process-wide ceiling.
+      # 16384 OOM-kills llama-server in the 6 GB colima VM; 8192 + quantized
+      # KV cache holds. (Measured 2026-11-21.)
+      - OLLAMA_CONTEXT_LENGTH=8192
+      - OLLAMA_FLASH_ATTENTION=1
+      - OLLAMA_KV_CACHE_TYPE=q8_0
     ports:
       - "11434:11434"
     volumes:

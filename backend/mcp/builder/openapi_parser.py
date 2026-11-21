@@ -1,4 +1,5 @@
 import json
+import os
 import yaml
 import urllib.parse
 import ipaddress
@@ -49,15 +50,29 @@ class OpenAPIParser:
     # to reach the app's own localhost (audit SSRF model).
     _LOOPBACK_TESTING = False
 
+    # Operator seam (default EMPTY = closed): exact origins a private
+    # deployment explicitly designates as forgeable despite non-public
+    # addressing — the same trust decision AGENTOS_BROWSER_TRUSTED_ENDPOINTS
+    # makes for browser workers. Every URL the parser validates (spec fetch,
+    # server URLs, per-operation execution) passes through _validate_ssrf,
+    # so one set governs all of them. Never populated by user input.
+    @staticmethod
+    def _trusted_endpoints() -> set:
+        raw = os.environ.get("AGENTOS_FORGE_TRUSTED_ENDPOINTS", "")
+        return {u.strip().rstrip("/").lower() for u in raw.split(",") if u.strip()}
+
     def _validate_ssrf(self, url: str):
         """Reject non-public endpoints, including every IPv4/IPv6 DNS answer."""
         parsed = urllib.parse.urlparse(url or "")
         hostname = (parsed.hostname or "").rstrip(".").lower()
+        origin = f"{(parsed.scheme or '').lower()}://{hostname}:{parsed.port or (80 if (parsed.scheme or '').lower() == 'http' else 443)}"
         loopback = hostname in ("127.0.0.1", "::1") and OpenAPIParser._LOOPBACK_TESTING
-        if not loopback and (parsed.scheme.lower() != "https" or not parsed.hostname):
-            raise SSRFViolationError("A complete HTTPS URL is required")
         if parsed.username is not None or parsed.password is not None:
             raise SSRFViolationError("Credentials in URLs are prohibited")
+        if origin.rstrip("/") in OpenAPIParser._trusted_endpoints():
+            return
+        if not loopback and (parsed.scheme.lower() != "https" or not parsed.hostname):
+            raise SSRFViolationError("A complete HTTPS URL is required")
         if hostname == "metadata.google.internal" or hostname.endswith(".localhost") or hostname == "localhost":
             raise SSRFViolationError("Local and metadata hosts are prohibited")
         if loopback:

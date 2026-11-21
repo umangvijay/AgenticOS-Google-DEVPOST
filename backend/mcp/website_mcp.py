@@ -161,9 +161,17 @@ Return JSON only:
 Always include runOnSite (free-text goal on the site). Include login if the site has a sign-in page.
 3 to 8 tools. start_url must stay on {origin}.
 """
-    payload = await gemini_client.generate_json(prompt)
+    try:
+        payload = await gemini_client.generate_json(prompt)
+    except Exception as exc:
+        # A model outage must not kill the build: degrade to the generic
+        # browser capability (deterministic) and let Run-Test validation
+        # decide what is usable. The build log records the degraded plan.
+        logger.warning("Website tool planning via model failed (%s); "
+                       "using the generic browser capability", exc)
+        return _fallback_plan(origin, start_url, source)
     if not isinstance(payload, dict) or not payload.get("tools"):
-        raise ValueError("The model did not return a valid website tool plan")
+        return _fallback_plan(origin, start_url, source)
     payload.setdefault("name", urlparse(origin).hostname)
     payload["origin"] = origin
     return payload

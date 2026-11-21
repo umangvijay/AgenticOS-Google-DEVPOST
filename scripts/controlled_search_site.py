@@ -1,19 +1,21 @@
-"""Phase 1 controlled search site (§6 acceptance target).
+"""Phase 1/2 controlled shop site (§6 acceptance target + §2.6 demo).
 
-Reachable on the compose network as http://api:8777 (runs inside the api
-container). Contract the Phase 1 sequence checks:
+Runs inside the api container on 0.0.0.0:8777 — reachable by the browser
+worker and the egress path as http://api:8777.
 
-- GET  /                 → search form (field + submit)
-- GET  /search?q=...     → results page: scrollable list, a fresh RESULT
-                           CODE rendered near the bottom-edge control, and
-                           the queried term echoed on the page
-- POST /gen-code {q}     → returns a fresh code for that search (the site
-                           itself verifies the code the agent reports)
+Routes:
+  GET  /                → landing: search form
+  GET  /search?q=...    → results page: scrollable list, fresh RESULT CODE
+                          near the bottom-edge control, query echoed
+  GET  /data            → the current shop items (mutable via PUT)
+  PUT  /data            → replace the items (§2.6: change data after forge)
+  GET  /gen-code?q=...  → fresh verification code for that query
+  GET  /health          → { up: true, items: N }
 
-The code is derived ONLY from data the site generates after the search
-(HMAC of the query + a per-request counter persisted in memory) — it is
-never present in the chat prompt, so a correct agent answer proves the
-page was actually read.
+The RESULT CODE is derived ONLY from data the site generates after the
+search (HMAC of query + counter + timestamp). It never appears in the
+chat prompt, so a correct agent answer proves the page was actually
+read.
 """
 import hashlib
 import hmac
@@ -27,34 +29,46 @@ _SECRET = b"controlled-site-secret-phase1"
 _COUNTER = {"n": 0}
 _LOCK = threading.Lock()
 
-_ITEMS = [
-    ("Notebook, spiral, A5 — dotted", "Stationery", 4.50),
-    ("Blue notebook, hardcover, A4", "Stationery", 7.90),
-    ("Ballpoint pen, 12-pack", "Stationery", 3.20),
-    ("Desk organizer, bamboo", "Office", 14.00),
-    ("Sticky notes, assorted colors", "Office", 2.80),
-    ("Highlighter set, pastel", "Stationery", 5.60),
-    ("Whiteboard markers, 4-pack", "Office", 6.10),
-    ("Leather notebook cover", "Stationery", 19.90),
-    ("Recycled paper notebook, A4", "Stationery", 4.10),
-    ("Blue notebook, soft cover, pocket", "Stationery", 5.30),
-    ("Mechanical pencil, 0.5mm", "Stationery", 3.90),
-    ("Stapler, heavy duty", "Office", 11.50),
-]
+_SHOP_DATA = {
+    "items": [
+        {"title": "Notebook, spiral, A5 — dotted", "category": "Stationery", "score": 4.5},
+        {"title": "Blue notebook, hardcover, A4", "category": "Stationery", "score": 7.9},
+        {"title": "Ballpoint pen, 12-pack", "category": "Stationery", "score": 3.2},
+        {"title": "Desk organizer, bamboo", "category": "Office", "score": 14.0},
+        {"title": "Sticky notes, assorted colors", "category": "Office", "score": 2.8},
+    ]}
+
+
+def _search(q):
+    ql = (q or "").lower()
+    matches = [(t, c, p) for (t, c, p) in _SHOP_DATA["items"]
+               if ql in t.lower() or ql in c.lower()]
+    return matches or [(t, c, p) for (t, c, p) in _SHOP_DATA["items"][:3]]
+
+
+def _fresh_code(q):
+    with _LOCK:
+        _COUNTER["n"] += 1
+        n = _COUNTER["n"]
+    stamp = int(time.time() * 1000)
+    digest = hmac.new(_SECRET, str(q) + "|" + str(n) + "|" + str(stamp), hashlib.sha256).hexdigest()[:10]
+    return "CODE-" + digest[:4].upper() + "-" + digest[4:8].upper() + "-" + str(n).zfill(3)
+
 
 _PAGE = """<!doctype html><html><head><meta charset="utf-8">
 <title>Controlled Shop</title>
 <style>
-  body {{ font-family: Arial, sans-serif; margin: 0; }}
-  header {{ background: #123; color: #fff; padding: 18px 24px; }}
-  main {{ padding: 16px 24px; min-height: 1400px; }}
-  .item {{ border: 1px solid #ccc; border-radius: 6px; padding: 10px 14px; margin: 10px 0; }}
-  .item h3 {{ margin: 0 0 4px; }}
-  .code {{ font-size: 20px; font-weight: 700; letter-spacing: 2px;
-           background: #fffbe6; border: 2px solid #d4a017; padding: 10px 18px;
-           border-radius: 8px; display: inline-block; }}
-  #bottom-bar {{ position: sticky; bottom: 0; background: #eef; padding: 14px 24px;
-                 border-top: 2px solid #99a; }}
+  body { font-family: Arial, sans-serif; margin: 0; }
+  header { background: #123; color: #fff; padding: 18px 24px; }
+  main { padding: 16px 24px; min-height: 1400px; }
+  .item { border: 1px solid #ccc; border-radius: 6px; padding: 10px 14px; margin: 10px 0; }
+  .item h3 { margin: 0 0 4px; }
+  .score { font-weight: 700; }
+  .code { font-size: 20px; font-weight: 700; letter-spacing: 2px;
+          background: #fffbe6; border: 2px solid #d4a017; padding: 10px 18px;
+          border-radius: 8px; display: inline-block; }
+  #bottom-bar { position: sticky; bottom: 0; background: #eef; padding: 14px 24px;
+                border-top: 2px solid #99a; }
 </style></head><body>
 <header><h1>Controlled Shop</h1>
 <form action="/search" method="get">
@@ -62,10 +76,10 @@ _PAGE = """<!doctype html><html><head><meta charset="utf-8">
   <button id="search" type="submit">Search</button>
 </form></header>
 <main>
-  <h2 id="results-title">Results for “{query}”</h2>
+  <h2 id="results-title">Results for &ldquo;{query}&rdquo;</h2>
   <p id="match-count">{n} item(s) matched</p>
   {items}
-  <div style="height: 500px"></div> <!-- forces scrolling -->
+  <div style="height: 500px"></div>
   <div id="result-code-block">
     <p>Verification code for this search (changes on every search):</p>
     <div class="code" id="result-code">{code}</div>
@@ -73,26 +87,10 @@ _PAGE = """<!doctype html><html><head><meta charset="utf-8">
 </main>
 <div id="bottom-bar">
   <span>Bottom-edge control:</span>
-  <button id="refresh-code" onclick="alert('Code refreshed: ' + document.getElementById('result-code').textContent)">Refresh code</button>
-  <span id="page-bottom-marker">— end of results —</span>
+  <button id="refresh-code" onclick="location.reload()">Refresh code</button>
+  <span id="page-bottom-marker">&mdash; end of results &mdash;</span>
 </div>
 </body></html>"""
-
-
-def _search(q: str):
-    ql = q.lower()
-    return [(t, c, p) for (t, c, p) in _ITEMS
-            if ql in t.lower() or ql in c.lower()] or [
-        ("No direct match — showing catalog", "Catalog", 0.0)]
-
-
-def _fresh_code(q: str) -> str:
-    with _LOCK:
-        _COUNTER["n"] += 1
-        n = _COUNTER["n"]
-    stamp = int(time.time() * 1000)
-    digest = hmac.new(_SECRET, f"{q}|{n}|{stamp}".encode(), hashlib.sha256).hexdigest()[:10]
-    return f"CODE-{digest[:4].upper()}-{digest[4:8].upper()}-{n:03d}"
 
 
 class H(BaseHTTPRequestHandler):
@@ -101,31 +99,69 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
-        if parsed.path == "/":
-            q = ""
-            items = _ITEMS
-            n = len(items)
-            code = _fresh_code("(landing)")
-            query = ""
-        elif parsed.path == "/search":
+        if parsed.path == "/data":
+            body = json.dumps(_SHOP_DATA["items"]).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif parsed.path == "/gen-code":
             q = (parse_qs(parsed.query).get("q") or [""])[0]
-            items = _search(q)
+            body = json.dumps({"q": q, "code": _fresh_code(q)}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif parsed.path == "/health":
+            body = json.dumps({"up": True, "items": len(_SHOP_DATA["items"])}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif parsed.path in ("/", "/search"):
+            q = (parse_qs(parsed.query).get("q") or [""])[0]
+            items = _search(q) if parsed.path == "/search" else _SHOP_DATA["items"]
             n = len(items)
-            code = _fresh_code(q)
+            code = _fresh_code(q or "(landing)")
             query = q
+            rows = "\n".join(
+                '<div class="item"><h3>' + t + '</h3>'
+                '<p>' + c + ' \u00b7 <span class="score">$' + format(p, '.2f') + '</span></p></div>'
+                for (t, c, p) in items)
+            body = _PAGE.format(query=query, n=n, items=rows, code=code).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         else:
             self.send_response(404)
             self.end_headers()
+
+    def do_PUT(self):
+        parsed = urlparse(self.path)
+        if parsed.path != "/data":
+            self.send_response(404)
+            self.end_headers()
             return
-        rows = "\n".join(
-            f'<div class="item"><h3>{t}</h3><p>{c} · ${p:.2f}</p></div>'
-            for (t, c, p) in items)
-        body = _PAGE.format(query=query, n=n, items=rows, code=code).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            new_items = json.loads(self.rfile.read(length))
+            _SHOP_DATA["items"] = [
+                {"title": str(i["title"]), "category": str(i.get("category", "")),
+                 "score": float(i["score"])} for i in new_items]
+            body = json.dumps({"ok": True, "count": len(_SHOP_DATA["items"])}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except Exception:
+            self.send_response(400)
+            self.end_headers()
 
     def do_POST(self):
         parsed = urlparse(self.path)

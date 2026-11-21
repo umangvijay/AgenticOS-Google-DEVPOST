@@ -1285,7 +1285,32 @@ class WorkflowEngine:
                 context["autonomy_level"] = AutonomyLevel(int(saved.get("autonomy_level", 2)))
             if task.input_data.get("_approved_request_id"):
                 context["approved_request"] = await maybe_await(self.repo.get_approval(task.input_data["_approved_request_id"]))
-            return await invoke_built_capability(router, self.repo, context, interpolated_input)
+            result = await invoke_built_capability(router, self.repo, context, interpolated_input)
+            # Phase 2 §2.4: the chat reply must be READABLE. Wrap the raw
+            # tool result with a compact reply derived from the result's
+            # own fields — never dump raw JSON as the user-facing answer.
+            if isinstance(result, dict) and not result.get("reply"):
+                readable = None
+                inner = result.get("result")
+                payload = inner if isinstance(inner, dict) else result
+                for key in ("title",):
+                    if payload.get(key) and payload.get("http_status"):
+                        readable = f"Page: {payload[key]} (HTTP {payload['http_status']})"
+                        break
+                records = payload.get("records") or payload.get("items")
+                if readable is None and isinstance(records, list) and records:
+                    lines = []
+                    for rec in records[:10]:
+                        if isinstance(rec, dict) and rec.get("title"):
+                            score = rec.get("score", rec.get("points"))
+                            lines.append(f"• {rec['title']}" + (f" — {score} points" if score is not None else ""))
+                    if lines:
+                        readable = "\n".join(lines)
+                if readable is None and payload.get("data"):
+                    readable = f"Result: {json.dumps(payload['data'], default=str)[:500]}"
+                if readable:
+                    result = {**result, "reply": readable}
+            return result
 
         elif task.agent == "core.mcp_build":
             from backend.agents.mcp_factory.mcp_factory_agent import MCPFactoryAgent

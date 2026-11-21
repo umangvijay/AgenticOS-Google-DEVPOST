@@ -53,6 +53,21 @@ async def invoke_built_capability(router, workflow_repo, context, inputs):
             # installed revision through the same eligibility checks.
             operation = inputs.get("operation")
             if isinstance(operation, str) and operation:
+                # §Phase2/2.3: when the task carries the EXACT
+                # agent_tool_name resolved by the planner, dispatch through
+                # it directly — the integration identity was resolved at
+                # planning time and must not drift. Eligibility is still
+                # enforced inside execute_tool_safe.
+                pinned = inputs.get("agent_tool_name")
+                if isinstance(pinned, str) and "__" in pinned:
+                    arguments = inputs.get("arguments", {})
+                    if not isinstance(arguments, dict):
+                        raise ValueError("Tool arguments must be an object")
+                    try:
+                        return await router.execute_tool_safe(
+                            pinned, arguments, context=context)
+                    except Exception:
+                        pass  # fall through to resolution for the named reason
                 installed = await _resolve_installed_operation(
                     router, context.get("user_id"), operation)
                 if installed is not None:
@@ -62,6 +77,14 @@ async def invoke_built_capability(router, workflow_repo, context, inputs):
                     return await router.execute_tool_safe(
                         f"{installed['mcp_id']}__{operation}", arguments,
                         context=context)
+                # §Phase2/2.3: name the exact blocking condition instead of
+                # a generic failure — which operation was requested and
+                # what the user can do about it.
+                raise RuntimeError(
+                    f"The operation '{operation}' is not available: no enabled "
+                    "integration with current validation evidence publishes it. "
+                    "Open Stamps, run Test on the connector that provides it, "
+                    "or build the integration first.")
             raise RuntimeError("Built capability has not resolved its parent wait")
         child = await workflow_repo.get_run(wait["child_run_id"])
         if not child or child.get("user_id") != context["user_id"] or child.get("status") != "COMPLETED":

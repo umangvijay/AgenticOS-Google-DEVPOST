@@ -137,6 +137,44 @@ def _catalog_covers_goal(text: str, catalog: Optional[Sequence[Any]] = None) -> 
     return False
 
 
+_EXPLICIT_USE = re.compile(
+    r"\b(?:use|call|run|execute|invoke)\b[^.?!]{0,120}?"
+    r"\b(?:existing\s+)?(?:integration|mcp|tool|connector|stamp)\b['’s\s]*"
+    r"(?:readStartPage|listTopItems|[a-z][a-z0-9_]{2,40})",
+    re.I)
+
+
+def _explicit_operation(text: str, catalog: Optional[Sequence[Any]] = None):
+    """Resolve an EXPLICIT named-operation request against the catalog.
+
+    Returns (operation, agent_tool_name, arguments) when the user asks to
+    USE/CALL/RUN an operation that exactly matches an eligible catalog
+    entry (case-insensitive on the camelCase name). None when the request
+    is a build, a question, or no catalog entry matches."""
+    if not catalog or not (text or "").strip():
+        return None
+    m = _EXPLICIT_USE.search(text.lower())
+    if not m:
+        return None
+    lowered = text.lower()
+    if re.search(r"\b(?:what|how|explain|who)\b", lowered[:40]):
+        return None
+    for raw in catalog:
+        tool = raw if isinstance(raw, dict) else {}
+        op_name = str(tool.get("name") or "")
+        if not op_name:
+            continue
+        pattern = op_name.replace(" ", "").lower()
+        compact = re.sub(r"[^a-z0-9]", "", lowered)
+        if len(pattern) >= 4 and pattern in compact:
+            args = {}
+            lim = re.search(r"limit\s*(?:of|=|:)?\s*(\d+)", lowered)
+            if lim:
+                args["limit"] = int(lim.group(1))
+            return op_name, str(tool.get("agent_tool_name") or ""), args
+    return None
+
+
 def _orchestrator_task(goal: str, timeout: int = 180, deps: Optional[List[str]] = None) -> TaskDefinition:
     return TaskDefinition(
         task_id="work-1",
@@ -414,6 +452,21 @@ def plan_from_goal(goal: str, prior_goal: str = "", catalog: Optional[Sequence[A
         new_url = bool(url and url != prior_url)
         if reuse_existing and not new_apps and not new_url:
             return WorkflowDefinition(tasks=[_orchestrator_task(text, timeout=180)])
+
+    # §Phase2/2.3: an explicit named-operation request dispatches the SAVED
+    # operation through core.connector_call — identity (integration,
+    # revision, operation) survives into the worker task, eligibility is
+    # re-checked at execution time, and no duplicate integration is built.
+    explicit = _explicit_operation(text, catalog)
+    if explicit and not wants_mcp:
+        operation, agent_tool_name, args = explicit
+        return WorkflowDefinition(tasks=[
+            TaskDefinition(task_id="connector-1", agent="core.connector_call",
+                           input_data={"operation": operation,
+                                       "agent_tool_name": agent_tool_name,
+                                       "arguments": args,
+                                       "requested_text": text[:4000]},
+                           timeout_seconds=120)])
 
     urls = list(dict.fromkeys(m.group(0).rstrip(").,;]") for m in _URL.finditer(text)))
     # Mixed goals must reach the planner intact, rather than taking the first URL.

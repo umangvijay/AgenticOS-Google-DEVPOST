@@ -2253,19 +2253,44 @@ class PostgresAdaptivePolicyRepository(_Base):
 
 class PostgresScheduleEngineRepository(_Base):
     async def create_schedule(self, schedule_data: Dict[str, Any]) -> None:
+        # Identity: the CALLER's schedule_id is canonical. The API issues
+        # schedule_id (SQLite stores it verbatim); inventing a different
+        # row id here made every follow-up lookup (run-now, pause, delete)
+        # 404 against the id the user was given.
+        sid = (schedule_data.get("id") or schedule_data.get("schedule_id")
+               or f"sched-{uuid.uuid4().hex[:12]}")
         await self.db.execute(
             """INSERT INTO pg_schedule_full (id, user_id, name, cron, goal,
-                 payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)
+                 enabled, payload) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb)
                ON CONFLICT (id) DO NOTHING""",
-            schedule_data.get("id") or f"sched-{uuid.uuid4().hex[:12]}",
+            sid,
             schedule_data.get("user_id", ""), schedule_data.get("name", ""),
-            schedule_data.get("cron", ""), schedule_data.get("goal", ""),
+            schedule_data.get("cron") or schedule_data.get("cron_expression") or "",
+            schedule_data.get("goal", ""),
+            bool(schedule_data.get("is_enabled", True)),
             _json(schedule_data))
 
     async def get_schedule(self, schedule_id: str) -> Optional[Dict[str, Any]]:
         row = await self.db.fetch_one(
             "SELECT * FROM pg_schedule_full WHERE id=$1", schedule_id)
         return self._shape(row) if row else None
+
+    async def record_execution(self, schedule_id: str, run_id: str,
+                               status: str) -> None:
+        """sqlite parity: persist the trigger history and the schedule's
+        last_run_at so run history and 'last outcome' survive restarts."""
+        now = datetime.now(timezone.utc)
+        await self.db.execute(
+            """INSERT INTO pg_schedule_executions (schedule_id, run_id,
+                 status, triggered_at) VALUES ($1,$2,$3,$4)
+               ON CONFLICT DO NOTHING""",
+            schedule_id, run_id, status, now)
+        await self.db.execute(
+            "UPDATE pg_schedule_full SET last_run_at=$2, "
+            "payload = payload || $3::jsonb WHERE id=$1",
+            schedule_id, now,
+            _json({"last_run_at": now.isoformat(),
+                   "last_run_id": run_id, "last_run_status": status}))
 
     async def list_schedules(self, user_id: str) -> List[Dict[str, Any]]:
         rows = await self.db.fetch_all(

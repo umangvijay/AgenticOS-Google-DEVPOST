@@ -28,8 +28,16 @@ def scheduled_run_id(schedule_id: str, scheduled_time: datetime) -> str:
     return "sch-" + hashlib.sha256(execution_key.encode("utf-8")).hexdigest()
 
 
-def build_scheduled_run(schedule: Dict[str, Any], run_id: str) -> WorkflowRun:
-    """Construct the dynamic WorkflowRun containing the schedule's goal."""
+def build_scheduled_run(schedule: Dict[str, Any], run_id: str,
+                        catalog=None) -> WorkflowRun:
+    """Construct the dynamic WorkflowRun containing the schedule's goal.
+
+    ``catalog`` — the caller's live tool catalog when available. Explicit
+    named-operation goals ("use the existing integration's listData")
+    plan deterministically ONLY with the catalog; without it the planner
+    falls back to the LLM orchestrator, which is not what a cron trigger
+    should depend on.
+    """
     from backend.engine.direct_plan import plan_from_goal
 
     user_id = schedule["user_id"]
@@ -44,7 +52,8 @@ def build_scheduled_run(schedule: Dict[str, Any], run_id: str) -> WorkflowRun:
 
     from backend.engine.task_titles import task_title
 
-    direct = plan_from_goal(goal)
+    direct = (plan_from_goal(goal, catalog=catalog) if catalog
+              else plan_from_goal(goal))
     if direct:
         for definition in direct.tasks:
             run.tasks.append(Task(

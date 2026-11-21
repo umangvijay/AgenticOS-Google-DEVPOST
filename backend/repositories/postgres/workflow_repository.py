@@ -52,6 +52,23 @@ class PostgresWorkflowRepository:
             "VALUES ($1,$2,$3,$4)", run_id, user_id, org_id, goal)
         return True
 
+    async def create_if_absent(self, run_data: Dict[str, Any]) -> bool:
+        """sqlite-parity dict contract used by run-now and scheduler
+        triggers: create the run (idempotently) and upsert its tasks.
+        Returns True when THIS call created the run row — the unique
+        workflows.id arbitrates the API/worker race."""
+        run_id = run_data.get("run_id") or run_data.get("id") or ""
+        created = await self.create_run(
+            run_id, run_data.get("user_id", "default_user"),
+            run_data.get("goal", ""), run_data.get("org_id"),
+            create_if_absent=True)
+        for index, task in enumerate(run_data.get("tasks") or []):
+            data = task if isinstance(task, dict) else task.model_dump(mode="json")
+            data = {**data, "task_index": int(data.get("task_index", index) or index)}
+            await self.save_task(data, run_id=run_id,
+                                 user_id=run_data.get("user_id", ""))
+        return created
+
     async def get_run(self, run_id: str) -> Optional[Dict[str, Any]]:
         """SQLite parity: the run dict EMBEDS its tasks (dict_to_run and
         the DAG evaluator consume run["tasks"])."""

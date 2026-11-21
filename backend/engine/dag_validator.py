@@ -225,6 +225,7 @@ def validate_inputs_and_references(definition: WorkflowDefinition) -> None:
         "core.http": ("url",), "core.health": ("url",),
         "core.email": ("to", "subject", "body"),
         "core.mcp_build": ("source", "method"),
+        "core.connector_call": ("operation",),
         "core.set": ("fields",), "core.if": ("condition",),
     }
     supported = {*required, "core.chat", "core.merge", "core.loop"}

@@ -651,7 +651,15 @@ async def start_worker(message_bus: MessageBus, workflow_engine: WorkflowEngine,
                 )
             except Exception:
                 logger.debug("Schedule command acceptance skipped", exc_info=True)
-            run = build_scheduled_run(schedule, run_id)
+            catalog = []
+            _router = getattr(getattr(workflow_engine, "agent_factory", None),
+                              "tool_router", None)
+            if _router:
+                try:
+                    catalog = await _router.get_tool_catalog(schedule["user_id"])
+                except Exception:
+                    catalog = []
+            run = build_scheduled_run(schedule, run_id, catalog=catalog)
 
             created = await maybe_await(workflow_engine.repo.create_if_absent(run.model_dump(mode="json")))
             if created:

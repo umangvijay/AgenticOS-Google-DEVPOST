@@ -372,8 +372,29 @@ class ToolRouter:
         workflow_id = context.get("workflow_id", "unknown") if context else "unknown"
         task_id = context.get("task_id", "unknown") if context else "unknown"
 
+        # The execution ledger exists to prevent unrecoverable duplicate
+        # EXTERNAL WRITES. Read-only operations (HTTP GET/HEAD, read-style
+        # browser probes) have no side effect to duplicate — routing them
+        # through the ledger quarantines successful reads as 'uncertain'
+        # whenever the commit path blips and then blocks every retry.
+        read_only = False
+        cached_tools = await self.mcp_repo.get_cached_tools(mcp_id)
+        for t in cached_tools:
+            if isinstance(t, dict):
+                name = t.get("tool_name") or t.get("name")
+                op = t.get("operation") or {}
+            else:
+                name = getattr(t, "tool_name", "")
+                op = getattr(t, "operation", None) or {}
+            if name == _tool_name:
+                method = str(op.get("http_method") or "").upper()
+                action = str(op.get("action") or "").lower()
+                read_only = method in ("GET", "HEAD") or action.startswith("read")
+                break
+
         try:
-            if self.idempotency_guard and workflow_id != "unknown" and task_id != "unknown":
+            if (self.idempotency_guard and not read_only
+                    and workflow_id != "unknown" and task_id != "unknown"):
                 result = await self.idempotency_guard.execute_once(
                     workflow_id=workflow_id,
                     task_id=task_id,

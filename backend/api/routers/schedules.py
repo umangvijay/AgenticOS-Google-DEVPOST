@@ -277,7 +277,14 @@ async def run_now(
 
     # Materialize the run before returning so clients can immediately GET it.
     from backend.engine.repo_adapter import maybe_await
-    run = build_scheduled_run(schedule, run_id)
+    catalog = []
+    tool_router = getattr(request.app.state, "tool_router", None)
+    if tool_router:
+        try:
+            catalog = await tool_router.get_tool_catalog(user.user_id)
+        except Exception:
+            catalog = []
+    run = build_scheduled_run(schedule, run_id, catalog=catalog)
     await maybe_await(factory.workflow_repo.create_if_absent(run.model_dump(mode="json")))
 
     await factory.message_bus.publish("agentos-scheduler-triggers", event.model_dump(mode="json"))

@@ -1297,13 +1297,23 @@ class WorkflowEngine:
                     if payload.get(key) and payload.get("http_status"):
                         readable = f"Page: {payload[key]} (HTTP {payload['http_status']})"
                         break
-                records = payload.get("records") or payload.get("items")
+                records = payload.get("records") or payload.get("items") or payload.get("body")
                 if readable is None and isinstance(records, list) and records:
                     lines = []
                     for rec in records[:10]:
-                        if isinstance(rec, dict) and rec.get("title"):
-                            score = rec.get("score", rec.get("points"))
-                            lines.append(f"• {rec['title']}" + (f" — {score} points" if score is not None else ""))
+                        if not isinstance(rec, dict):
+                            continue
+                        label = (rec.get("title") or rec.get("name") or rec.get("q")
+                                 or rec.get("summary") or "")
+                        if not label:
+                            # A record without a recognizable label: render its
+                            # first short string field rather than raw JSON.
+                            label = next((str(v) for v in rec.values()
+                                          if isinstance(v, str) and 0 < len(v) <= 80), "")
+                        if not label:
+                            continue
+                        score = rec.get("score", rec.get("points"))
+                        lines.append(f"• {label}" + (f" — {score}" if score is not None else ""))
                     if lines:
                         readable = "\n".join(lines)
                 if readable is None and payload.get("data"):

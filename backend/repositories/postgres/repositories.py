@@ -836,13 +836,19 @@ class PostgresCommandRepository(_Base):
 
 class PostgresApprovalRepository(_Base):
     async def create_approval(self, approval: Dict[str, Any]) -> str:
-        aid = approval.get("id") or f"apr-{uuid.uuid4().hex[:12]}"
+        # Identity: the ENGINE's approval_id is canonical (the resume path
+        # looks the approval up by it). The full engine dict rides in
+        # payload — tool_name, arguments, workflow_id, expiry — so the
+        # router's sqlite-shaped reads keep working.
+        aid = (approval.get("approval_id") or approval.get("id")
+               or f"apr-{uuid.uuid4().hex[:12]}")
         await self.db.execute(
             """INSERT INTO pg_approvals (id, user_id, run_id, task_id, kind,
-                 payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)""",
+                 payload) VALUES ($1,$2,$3,$4,$5,$6::jsonb)
+               ON CONFLICT (id) DO NOTHING""",
             aid, approval.get("user_id", ""), approval.get("run_id"),
             approval.get("task_id"), approval.get("kind", "tool_approval"),
-            _json(approval.get("payload", {})))
+            _json(approval))
         return aid
 
     async def get_approval(self, approval_id: str) -> Optional[Dict[str, Any]]:
@@ -867,7 +873,12 @@ class PostgresApprovalRepository(_Base):
     @staticmethod
     def _shape(row: Dict[str, Any]) -> Dict[str, Any]:
         out = dict(row)
-        out["payload"] = _parse_json(out.get("payload"))
+        payload = _parse_json(out.pop("payload", None)) or {}
+        # sqlite-shaped consumers read tool_name/arguments/workflow_id as
+        # columns; on Postgres they live in payload — merge them up.
+        for key, value in payload.items():
+            out.setdefault(key, value)
+        out["payload"] = payload
         return out
 
 

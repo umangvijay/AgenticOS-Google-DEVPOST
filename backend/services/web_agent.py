@@ -166,9 +166,12 @@ class WebAgent:
     ) -> Dict[str, Any]:
         """Execute a browsing task. Returns {success, result, steps, final_url}."""
         parsed = urlparse(start_url)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        from backend.services.trusted_endpoints import is_operator_trusted
+        if parsed.username is not None or parsed.password is not None or not parsed.hostname:
             raise WebAgentError(f"Invalid start URL: {start_url}")
-        if _is_private_host(parsed.hostname):
+        if parsed.scheme != "https" and not is_operator_trusted(parsed):
+            raise WebAgentError(f"Invalid start URL: {start_url}")
+        if _is_private_host(parsed.hostname) and not is_operator_trusted(parsed):
             raise WebAgentError("Refusing to browse private/internal hosts")
 
         allowed_domains = {_registrable_domain(parsed.hostname)}
@@ -1120,11 +1123,19 @@ Rules:
         a host-only allow entry admits the default port (443); an
         explicit non-default port must have been granted explicitly."""
         parsed = urlparse(url)
-        if parsed.scheme != "https" or parsed.username is not None or parsed.password is not None:
+        from backend.services.trusted_endpoints import is_operator_trusted
+        trusted = is_operator_trusted(parsed)
+        if parsed.username is not None or parsed.password is not None:
+            raise WebAgentError("Browser navigation requires a credential-free HTTPS URL")
+        if parsed.scheme != "https" and not trusted:
             raise WebAgentError("Browser navigation requires a credential-free HTTPS URL")
         effective_port = parsed.port or 443
         host = _registrable_domain(parsed.hostname or "")
         allowed = set(allowed_domains)
+        if trusted:
+            # The operator-trusted origin is navigable verbatim — including
+            # its explicit port — without widening the public-domain allow set.
+            return
         if host in allowed and effective_port == 443:
             return
         # Explicit-port grants: "host:port" entries in the allow set.

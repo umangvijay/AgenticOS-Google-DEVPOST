@@ -44,6 +44,8 @@ def submit(token, goal, thread_id=None):
         body["thread_id"] = thread_id
     st, out = _req("POST", "/workflows", token, body, timeout=120)
     print(f"# submit {st}: {json.dumps(out)[:300]}")
+    if st != 201 or not isinstance(out, dict):
+        raise SystemExit(f"submit failed ({st}): {out}")
     return out
 
 

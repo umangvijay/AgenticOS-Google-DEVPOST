@@ -1,6 +1,7 @@
 """Validate the fixed public page read independently of generated browser actions."""
 import asyncio
 import json
+import os
 import time
 import uuid
 from urllib.parse import urlsplit
@@ -8,6 +9,12 @@ from urllib.parse import urlsplit
 from backend.services.tool_validation import definition_digest, credential_binding_id_from
 
 PROFILE = "browser.navigation.v1"
+
+
+def _operator_trusted(url) -> bool:
+    """The operator's private-origin trust seam (shared predicate)."""
+    from backend.services.trusted_endpoints import is_operator_trusted
+    return is_operator_trusted(url)
 
 
 def _validated_start(tool, manifest):
@@ -22,7 +29,9 @@ def _validated_start(tool, manifest):
     start = urlsplit(op.get("start_url") or "")
     source = urlsplit(manifest.get("source_uri") or "")
     for target in (origin, start, source):
-        if target.scheme != "https" or not target.hostname or target.username is not None or target.password is not None:
+        if target.username is not None or target.password is not None or not target.hostname:
+            raise ValueError("Browser tools require a public HTTPS start page")
+        if target.scheme != "https" and not _operator_trusted(target):
             raise ValueError("Browser tools require a public HTTPS start page")
     def key(u):
         return u.scheme, u.hostname, u.port or 443

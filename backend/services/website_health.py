@@ -126,7 +126,21 @@ async def check_website(url: str, timeout: float = 15.0, *, same_origin_only: bo
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
             for hop in range(9):
                 await asyncio.to_thread(assert_public_https_url, final_url)
-                async with client.stream("GET", final_url, headers=probe_headers) as resp:
+                # Transient transport blips (connection reset by lightweight
+                # servers, DNS blip) get a bounded retry — §3.4 row 1.
+                resp = None
+                for attempt in range(3):
+                    req = client.build_request("GET", final_url, headers=probe_headers)
+                    try:
+                        resp = await client.send(req, stream=True)
+                        break
+                    except httpx.TransportError:
+                        if attempt >= 2:
+                            raise
+                        await asyncio.sleep(0.4 * (attempt + 1))
+                if resp is None:
+                    raise HealthCheckError("Probe could not open a connection")
+                try:
                     if resp.is_redirect and resp.headers.get("location"):
                         if hop == 8:
                             raise HealthCheckError("Too many redirects")
@@ -151,6 +165,8 @@ async def check_website(url: str, timeout: float = 15.0, *, same_origin_only: bo
                         if match:
                             title = re.sub(r"\s+", " ", match.group(1)).strip()[:200]
                     break
+                finally:
+                    await resp.aclose()
     except Exception as e:
         error = str(e).split("\n")[0][:300]
 

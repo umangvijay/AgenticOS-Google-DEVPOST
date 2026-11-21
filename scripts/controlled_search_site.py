@@ -43,9 +43,10 @@ _SHOP_DATA = {
 
 def _search(q):
     ql = (q or "").lower()
-    matches = [(t, c, p) for (t, c, p) in _SHOP_DATA["items"]
-               if ql in t.lower() or ql in c.lower()]
-    return matches or [(t, c, p) for (t, c, p) in _SHOP_DATA["items"][:3]]
+    items = _SHOP_DATA["items"]
+    matches = [(i["title"], i["category"], i["score"]) for i in items
+               if ql in i["title"].lower() or ql in i.get("category", "").lower()]
+    return matches or [(i["title"], i["category"], i["score"]) for i in items[:3]]
 
 
 def _fresh_code(q):
@@ -61,17 +62,17 @@ def _fresh_code(q):
 _PAGE = """<!doctype html><html><head><meta charset="utf-8">
 <title>Controlled Shop</title>
 <style>
-  body { font-family: Arial, sans-serif; margin: 0; }
-  header { background: #123; color: #fff; padding: 18px 24px; }
-  main { padding: 16px 24px; min-height: 1400px; }
-  .item { border: 1px solid #ccc; border-radius: 6px; padding: 10px 14px; margin: 10px 0; }
-  .item h3 { margin: 0 0 4px; }
-  .score { font-weight: 700; }
-  .code { font-size: 20px; font-weight: 700; letter-spacing: 2px;
+  body {{ font-family: Arial, sans-serif; margin: 0; }}
+  header {{ background: #123; color: #fff; padding: 18px 24px; }}
+  main {{ padding: 16px 24px; min-height: 1400px; }}
+  .item {{ border: 1px solid #ccc; border-radius: 6px; padding: 10px 14px; margin: 10px 0; }}
+  .item h3 {{ margin: 0 0 4px; }}
+  .score {{ font-weight: 700; }}
+  .code {{ font-size: 20px; font-weight: 700; letter-spacing: 2px;
           background: #fffbe6; border: 2px solid #d4a017; padding: 10px 18px;
-          border-radius: 8px; display: inline-block; }
-  #bottom-bar { position: sticky; bottom: 0; background: #eef; padding: 14px 24px;
-                border-top: 2px solid #99a; }
+          border-radius: 8px; display: inline-block; }}
+  #bottom-bar {{ position: sticky; bottom: 0; background: #eef; padding: 14px 24px;
+                border-top: 2px solid #99a; }}
 </style></head><body>
 <header><h1>Controlled Shop</h1>
 <form action="/search" method="get">
@@ -117,6 +118,8 @@ _OPENAPI_SPEC = {
 
 
 class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"  # keep-alives: rapid probes raced HTTP/1.0 closes
+
     def log_message(self, *a):
         pass
 
@@ -153,7 +156,8 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(body)
         elif parsed.path in ("/", "/search"):
             q = (parse_qs(parsed.query).get("q") or [""])[0]
-            items = _search(q) if parsed.path == "/search" else _SHOP_DATA["items"]
+            items = _search(q) if parsed.path == "/search" else [
+                (i["title"], i["category"], i["score"]) for i in _SHOP_DATA["items"]]
             n = len(items)
             code = _fresh_code(q or "(landing)")
             query = q

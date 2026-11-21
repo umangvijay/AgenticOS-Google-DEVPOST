@@ -89,7 +89,8 @@ class PostgresCommandRepositoryV2:
                     pending = await conn.fetchval(
                         "SELECT COUNT(*) FROM pg_pending_commands "
                         "WHERE status IN ('pending','dispatched') "
-                        "AND user_id=$1", command.owner_user_id)
+                        "AND expires_at > $2 "
+                        "AND user_id=$1", command.owner_user_id, _epoch_now())
                     limit = int(admission.max_pending_per_user or 0)
                     if limit > 0 and int(pending) >= limit:
                         return CommandReceipt(
@@ -226,7 +227,25 @@ class PostgresCommandRepositoryV2:
                 "UPDATE pg_commands_v2 SET state=$2, "
                 "state_version=state_version+1, updated_at=$4 "
                 "WHERE command_id=$1 RETURNING command_id",
-                command_id, target.value, expected_version, _epoch_now())
+                command_id, target.value, _epoch_now())
+        if row is not None:
+            # C3 (§5.0 Batch A) postgres parity: queue accounting follows the
+            # documented definition — accepted-NOT-STARTED. Work that STARTED
+            # (RUNNING) or reached a terminal state frees its slot. Without
+            # this, every accepted chat run wedged the admission cap forever
+            # (observed live: 29 pending rows, QUEUE_FULL on every submit).
+            if target is CommandState.RUNNING:
+                await self.db.execute(
+                    "UPDATE pg_pending_commands SET status='dispatched', "
+                    "updated_at=$2 WHERE command_id=$1 AND status='pending'",
+                    command_id, _epoch_now())
+            elif target in (CommandState.SUCCEEDED, CommandState.FAILED,
+                            CommandState.CANCELLED, CommandState.EXPIRED):
+                await self.db.execute(
+                    "UPDATE pg_pending_commands SET status='settled', "
+                    "updated_at=$2 WHERE command_id=$1 "
+                    "AND status IN ('pending','dispatched')",
+                    command_id, _epoch_now())
         return row is not None
 
     # ── outbox dispatch cycle (§21.4 cross-process) ────────────────────

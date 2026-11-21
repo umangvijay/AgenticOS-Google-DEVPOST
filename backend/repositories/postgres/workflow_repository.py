@@ -469,6 +469,23 @@ class PostgresWorkflowEngineRepository(PostgresWorkflowRepository):
         repo = PostgresApprovalRepository(self.db)
         return await repo.get_approval(approval_id)
 
+    async def list_pending_approvals(self, user_id: str) -> List[Dict[str, Any]]:
+        """sqlite parity: the approvals router lists the caller's parked
+        approvals (browser actions, capability builds) — without this the
+        Postgres profile cannot even SEE what is waiting on it."""
+        from backend.repositories.postgres.repositories import (
+            PostgresApprovalRepository)
+        repo = PostgresApprovalRepository(self.db)
+        return await repo.list_pending(user_id)
+
+    async def resolve_approval(self, approval_id: str, new_status: str,
+                               decision_by: str) -> bool:
+        """sqlite parity: atomic PENDING → terminal transition."""
+        from backend.repositories.postgres.repositories import (
+            PostgresApprovalRepository)
+        repo = PostgresApprovalRepository(self.db)
+        return await repo.resolve(approval_id, new_status, decision_by)
+
     async def save_event(self, event_data: Dict[str, Any]) -> None:
         """Durable workflow event (engine + SSE replay)."""
         if hasattr(event_data, "model_dump"):

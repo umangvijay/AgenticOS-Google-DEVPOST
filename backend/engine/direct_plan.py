@@ -19,6 +19,7 @@ MCP_PHRASES = (
 TOOL_PHRASES = (
     "create tools", "build tools", "make tools", "generate tools",
     "create a tool", "build a tool", "make a tool", "generate a tool",
+    "browser tools", "browser mcp",
 )
 _QUESTION_START = re.compile(
     r"^(and\s+)?(can you|could you|do you|would you|are you|what|how)\b",

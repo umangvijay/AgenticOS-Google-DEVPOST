@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, CSSProperties } from "react";
 import { useParams } from "next/navigation";
-import { PanelRight, ChevronRight, SquareTerminal } from "lucide-react";
+import { PanelRight, ChevronRight, SquareTerminal, ArrowDown } from "lucide-react";
 import WorkspaceExecutionCard from "@/components/WorkspaceExecutionCard";
 import LocalGitRequest from "@/components/LocalGitRequest";
 import QueueStatusPanel from "@/components/QueueStatusPanel";
@@ -412,11 +412,27 @@ function WorkspaceConversation({ runId }: { runId: string }) {
         {!turns.length && !error && <p role="status">Loading conversation…</p>}
       </div>
 
-      {awayFromBottom && <button className="btn btn-secondary btn-sm chat-jump" onClick={() => {
-        followBottom.current = true;
-        setAwayFromBottom(false);
-        if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-      }}>Jump to latest</button>}
+      {/* §4.1: the jump affordance lives in an in-flow zero-height anchor
+          just above the composer — centered in the chat COLUMN (never the
+          browser dock, whatever the divider does) and always ABOVE the
+          composer, however tall the input grows. It floats over the thread
+          without affecting layout. */}
+      <div className="chat-jump-anchor">
+        {awayFromBottom && (
+          <button
+            className="chat-jump"
+            aria-label="Jump to latest message"
+            title="Jump to latest message"
+            onClick={() => {
+              followBottom.current = true;
+              setAwayFromBottom(false);
+              if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+            }}
+          >
+            <ArrowDown size={16} strokeWidth={2.25} aria-hidden="true" />
+          </button>
+        )}
+      </div>
 
       <div className="workspace-composer-dock">
         {waitingHuman && (

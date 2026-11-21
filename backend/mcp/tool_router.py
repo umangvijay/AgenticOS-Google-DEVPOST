@@ -85,6 +85,17 @@ def _as_tool(t: Any) -> CachedToolDefinition:
     return CachedToolDefinition(**{k: v for k, v in data.items() if k in CachedToolDefinition.model_fields})
 
 
+def _raise_on_failed_output(output):
+    """§6.2: a tool that REPORTS failure is a failure — never cacheable as
+    success, and (retry_safe=False) its ledger entry lands uncertain."""
+    if isinstance(output, dict) and (
+        output.get("ok") is False or output.get("success") is False
+        or output.get("isError") is True or output.get("status") in ("error", "failed")
+    ):
+        raise ToolRouterError(str(output.get("error") or output.get("message") or "The integration reported an unsuccessful execution"))
+    return output
+
+
 class ToolRouter:
     def __init__(self, mcp_repo: MCPRepository, policy: ToolPolicy, approvals_engine: Optional[ApprovalsEngine] = None, idempotency_repo=None, secrets_repo=None, org_repo=None):
         self.mcp_repo = mcp_repo
@@ -419,12 +430,7 @@ class ToolRouter:
 
         async def _execute():
             output = await self.execute_tool(agent_tool_name, arguments, context)
-            if isinstance(output, dict) and (
-                output.get("ok") is False or output.get("success") is False
-                or output.get("isError") is True or output.get("status") in ("error", "failed")
-            ):
-                raise ToolRouterError(str(output.get("error") or output.get("message") or "The integration reported an unsuccessful execution"))
-            return output
+            return _raise_on_failed_output(output)
 
         workflow_id = context.get("workflow_id", "unknown") if context else "unknown"
         task_id = context.get("task_id", "unknown") if context else "unknown"
@@ -456,22 +462,27 @@ class ToolRouter:
                     and workflow_id != "unknown" and task_id != "unknown"):
                 # §3.4: the ledger's execution key doubles as the PROVIDER
                 # idempotency key — a retried write after an unknown outcome
-                # is deduped at the destination, not blind-replayed.
+                # is deduped at the destination, not blind-replayed. The
+                # execute_fn is _execute with the key bound — the failed-
+                # output check inside _execute MUST keep applying (a remote
+                # error is never a success; regression 4.2 caught a version
+                # of this edit that cached {'ok': False} as success).
                 execution_key = IdempotencyGuard.compute_key(
                     workflow_id=workflow_id, task_id=task_id,
                     tool_name=agent_tool_name, arguments=arguments)
                 execute_context = {**context, "idempotency_key": execution_key}
 
-                async def _execute_with_key():
-                    return await self.execute_tool(
+                async def execute_fn():
+                    output = await self.execute_tool(
                         agent_tool_name, arguments, execute_context)
+                    return _raise_on_failed_output(output)
 
                 result = await self.idempotency_guard.execute_once(
                     workflow_id=workflow_id,
                     task_id=task_id,
                     tool_name=agent_tool_name,
                     arguments=arguments,
-                    execute_fn=_execute_with_key,
+                    execute_fn=execute_fn,
                     retry_safe=False,
                 )
                 if result.blocked:

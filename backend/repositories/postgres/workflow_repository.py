@@ -467,7 +467,7 @@ class PostgresWorkflowEngineRepository(PostgresWorkflowRepository):
     async def list_thread_runs(self, user_id: str, thread_id: str) -> List[Dict[str, Any]]:
         rows = await self.db.fetch_all(
             "SELECT * FROM workflows WHERE user_id=$1 AND id::text IN "
-            "(SELECT run_id FROM events WHERE payload->>'thread_id'=$1) "
+            "(SELECT run_id FROM events WHERE payload->>'thread_id'=$2) "
             "ORDER BY created_at DESC LIMIT 50", user_id, thread_id)
         # The thread contract: runs sharing the thread anchor id.
         if not rows:

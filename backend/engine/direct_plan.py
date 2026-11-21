@@ -140,8 +140,8 @@ def _catalog_covers_goal(text: str, catalog: Optional[Sequence[Any]] = None) -> 
 
 _EXPLICIT_USE = re.compile(
     r"\b(?:use|call|run|execute|invoke)\b[^.?!]{0,120}?"
-    r"\b(?:existing\s+)?(?:integration|mcp|tool|connector|stamp)\b['’s\s]*"
-    r"(?:readStartPage|listTopItems|[a-z][a-z0-9_]{2,40})",
+    r"\b(?:existing\s+)?(?:integration|mcp|tool|connector|stamp|app)\b['’s\s]*"
+    r"([a-zA-Z][a-zA-Z0-9_]{2,40})",
     re.I)
 
 
@@ -152,28 +152,48 @@ def _explicit_operation(text: str, catalog: Optional[Sequence[Any]] = None):
     USE/CALL/RUN an operation that exactly matches an eligible catalog
     entry (case-insensitive on the camelCase name). None when the request
     is a build, a question, or no catalog entry matches."""
-    if not catalog or not (text or "").strip():
+    if not (text or "").strip():
         return None
-    m = _EXPLICIT_USE.search(text.lower())
+    # Match against the ORIGINAL text so camelCase operation names keep
+    # their case; matching is still case-insensitive.
+    m = _EXPLICIT_USE.search(text)
     if not m:
+        return None
+    named = m.group(1)
+    # The captured token must look like an operation name, not a UI noun
+    # ("search box"): camelCase/snake_case, or a verb-prefixed action.
+    if not ("_" in named
+            or (any(c.isupper() for c in named) and any(c.islower() for c in named))
+            or (len(named) >= 5 and named.lower().startswith(
+                ("list", "get_", "get", "fetch", "create", "update", "delete",
+                 "read", "send", "add", "remove")))):
         return None
     lowered = text.lower()
     if re.search(r"\b(?:what|how|explain|who)\b", lowered[:40]):
         return None
-    for raw in catalog:
-        tool = raw if isinstance(raw, dict) else {}
-        op_name = str(tool.get("name") or "")
-        if not op_name:
-            continue
-        pattern = op_name.replace(" ", "").lower()
-        compact = re.sub(r"[^a-z0-9]", "", lowered)
-        if len(pattern) >= 4 and pattern in compact:
-            args = {}
-            lim = re.search(r"limit\s*(?:of|=|:)?\s*(\d+)", lowered)
-            if lim:
-                args["limit"] = int(lim.group(1))
-            return op_name, str(tool.get("agent_tool_name") or ""), args
-    return None
+    args = {}
+    lim = re.search(r"limit\s*(?:of|=|:)?\s*(\d+)", lowered)
+    if lim:
+        args["limit"] = int(lim.group(1))
+    if catalog:
+        # Word-boundary match against the raw text — a substring inside a
+        # longer identifier must not resolve ("list" is not "listData").
+        for raw in catalog:
+            tool = raw if isinstance(raw, dict) else {}
+            op_name = str(tool.get("name") or "")
+            if not op_name:
+                continue
+            pattern = op_name.replace(" ", "").lower()
+            if len(pattern) < 4:
+                continue
+            if re.search(rf"(?<![a-z0-9]){re.escape(pattern)}(?![a-z0-9])",
+                         lowered):
+                return op_name, str(tool.get("agent_tool_name") or ""), args
+    # §3.2: the request EXPLICITLY names an operation no installed
+    # connector publishes — still emit the connector_call. Dispatch
+    # resolves nothing, queues the linked build, and parks the run; the
+    # SAME run resumes when the capability is ready.
+    return named, "", args
 
 
 def _orchestrator_task(goal: str, timeout: int = 180, deps: Optional[List[str]] = None) -> TaskDefinition:

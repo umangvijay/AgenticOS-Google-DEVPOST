@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 ORIGIN_API = "api"
 ORIGIN_ORCHESTRATOR = "orchestrator"
+ORIGIN_CHAT = "chat"
 
 
 class BuildAdmissionDenied(Exception):

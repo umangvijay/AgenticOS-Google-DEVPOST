@@ -143,6 +143,14 @@ async def execute_openapi_tool(
 
     method = (operation.get("http_method") or "GET").upper()
 
+    # §3.4: carry the execution ledger's key to the provider — a retried
+    # write after an unknown outcome is DEDUPED at the destination by the
+    # provider idempotency key instead of blind-replayed.
+    _idem_key = (approval_ctx or {}).get("idempotency_key") \
+        if isinstance(approval_ctx, dict) else None
+    if method in ("POST", "PUT", "PATCH", "DELETE") and _idem_key:
+        headers.setdefault("Idempotency-Key", str(_idem_key))
+
     # §29.7: a CONSEQUENTIAL connector operation goes through the effect
     # ledger — one logical write per canonical request, dispatch intent
     # committed before the HTTP call, a lost reply preserved as UNKNOWN

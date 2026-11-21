@@ -449,11 +449,21 @@ async def test_browser_preview_masks_form_fields_and_removes_url_tokens():
 
 @pytest.mark.asyncio
 async def test_website_builder_does_not_fabricate_tools_when_model_fails(monkeypatch):
+    """§3.2.4 revision: a model outage no longer KILLS the build — it
+    degrades to the deterministic generic capability. The invariant the
+    original test guarded holds: the degraded plan must NOT fabricate
+    site-specific tools (exactly one generic runOnSite, no invented
+    routes), and Run-Test validation still gates what becomes usable."""
     from backend.mcp.website_mcp import plan_website_connector
     from backend.services import gemini_client
     monkeypatch.setattr(gemini_client, 'generate_json', AsyncMock(side_effect=RuntimeError('model unavailable')))
-    with pytest.raises(RuntimeError, match='model unavailable'):
-        await plan_website_connector('build tools', 'https://example.com', 'https://example.com')
+    plan = await plan_website_connector('build tools', 'https://example.com', 'https://example.com')
+    tools = plan.get('tools') or []
+    names = [str(t.get('name') or '').lower() for t in tools if isinstance(t, dict)]
+    assert names == ['runonsite'], (
+        'the degraded plan must contain ONLY the generic browser capability, '
+        'never fabricated site-specific tools: ' + repr(names))
+    assert plan.get('origin') == 'https://example.com'
 
 @pytest.mark.asyncio
 async def test_specialist_agents_persist_scope_enable_and_dispatch(tmp_path):

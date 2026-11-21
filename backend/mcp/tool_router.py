@@ -147,6 +147,33 @@ class ToolRouter:
 
         policy_result = self.policy.is_allowed(tool, mcp)
         if not policy_result.allowed:
+            # §6.12/§3.4: the read probe validates the CONNECTOR's current
+            # revision and credential context. A WRITE operation on that
+            # same validated revision is dispatchable — it is additionally
+            # gated by the effect ledger and the autonomy approval path.
+            # Without the connector-level check every forged write op is
+            # permanently undispatchable (the probe can only ever cover a
+            # GET). Observed live: 'Policy Denied: Operation needs
+            # validation' on a verified connector's POST.
+            op = tool.operation if isinstance(tool.operation, dict) else (getattr(tool, "operation", None) or {})
+            http_method = str((op or {}).get("http_method") or "").upper()
+            if http_method and http_method not in ("GET", "HEAD"):
+                from backend.services.tool_validation import (
+                    credential_binding_id_from, has_valid_read_probe)
+                binding = credential_binding_id_from(
+                    mcp.auth.model_dump(mode="json") if hasattr(mcp.auth, "model_dump") else mcp.auth)
+                _lookup = getattr(self.mcp_repo, "get_cached_tools", None)
+                connector_probe = False
+                if _lookup is not None:
+                    for t in (await _lookup(mcp.mcp_id)) or []:
+                        raw = t if isinstance(t, dict) else t.model_dump(mode="json")
+                        if has_valid_read_probe(raw, mcp.spec_hash, binding):
+                            connector_probe = True
+                            break
+                if connector_probe:
+                    from backend.models.mcp_schemas import ToolPolicyResult as _TPR
+                    policy_result = _TPR(allowed=True)
+        if not policy_result.allowed:
             raise ToolRouterError(f"Policy Denied: {policy_result.reason}")
 
         context = context or {}
@@ -378,29 +405,43 @@ class ToolRouter:
         # through the ledger quarantines successful reads as 'uncertain'
         # whenever the commit path blips and then blocks every retry.
         read_only = False
-        cached_tools = await self.mcp_repo.get_cached_tools(mcp_id)
-        for t in cached_tools:
-            if isinstance(t, dict):
-                name = t.get("tool_name") or t.get("name")
-                op = t.get("operation") or {}
-            else:
-                name = getattr(t, "tool_name", "")
-                op = getattr(t, "operation", None) or {}
-            if name == _tool_name:
-                method = str(op.get("http_method") or "").upper()
-                action = str(op.get("action") or "").lower()
-                read_only = method in ("GET", "HEAD") or action.startswith("read")
-                break
+        _lookup = getattr(self.mcp_repo, "get_cached_tools", None)
+        if _lookup is not None:
+            cached_tools = await _lookup(mcp_id)
+            for t in cached_tools:
+                if isinstance(t, dict):
+                    name = t.get("tool_name") or t.get("name")
+                    op = t.get("operation") or {}
+                else:
+                    name = getattr(t, "tool_name", "")
+                    op = getattr(t, "operation", None) or {}
+                if name == _tool_name:
+                    method = str(op.get("http_method") or "").upper()
+                    action = str(op.get("action") or "").lower()
+                    read_only = method in ("GET", "HEAD") or action.startswith("read")
+                    break
 
         try:
             if (self.idempotency_guard and not read_only
                     and workflow_id != "unknown" and task_id != "unknown"):
+                # §3.4: the ledger's execution key doubles as the PROVIDER
+                # idempotency key — a retried write after an unknown outcome
+                # is deduped at the destination, not blind-replayed.
+                execution_key = IdempotencyGuard.compute_key(
+                    workflow_id=workflow_id, task_id=task_id,
+                    tool_name=agent_tool_name, arguments=arguments)
+                execute_context = {**context, "idempotency_key": execution_key}
+
+                async def _execute_with_key():
+                    return await self.execute_tool(
+                        agent_tool_name, arguments, execute_context)
+
                 result = await self.idempotency_guard.execute_once(
                     workflow_id=workflow_id,
                     task_id=task_id,
                     tool_name=agent_tool_name,
                     arguments=arguments,
-                    execute_fn=_execute,
+                    execute_fn=_execute_with_key,
                     retry_safe=False,
                 )
                 if result.blocked:

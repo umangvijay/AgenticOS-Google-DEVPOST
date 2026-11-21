@@ -1279,6 +1279,8 @@ class WorkflowEngine:
             router = getattr(self.agent_factory, "tool_router", None)
             context = {"user_id": run.user_id, "run_id": run.run_id,
                        "task_id": task.task_id, "workflow_id": run.workflow_id,
+                       "organization_id": getattr(run, "org_id", None),
+                       "workflow_engine": self,
                        "autonomy_level": AutonomyLevel.L2_SEMI_AUTONOMOUS}
             if self.settings_repo:
                 saved = await maybe_await(self.settings_repo.get_settings(run.user_id)) or {}

@@ -418,34 +418,54 @@ async def test_integration(
                 await factory.mcp_repo.update_mcp_health(mcp_id, "HEALTHY", datetime.now(timezone.utc))
                 circuit_breaker.record_success(mcp_id)
                 return result
-            # Evidence belongs only to the selected operation, never all cached tools.
+            # Evidence belongs only to the SELECTED operation, never all
+            # cached tools — so Run Test probes EVERY parameterless GET,
+            # recording per-operation evidence for each that passes
+            # (§6.4/§3.3: "which operations were actually tested" must be
+            # answerable per operation, and sibling GETs on a verified
+            # connector were otherwise permanently undispatchable).
             probe = {"status": "skipped", "reason": "no parameterless GET tool"}
+            probes = []
+            from backend.mcp.openapi_executor import execute_openapi_tool
+            from backend.services.tool_validation import (
+                credential_binding_id_from, record_read_probe)
+            auth = mcp.get("auth") or {}
+            if isinstance(auth, str):
+                import json
+                auth = json.loads(auth)
+            _binding = credential_binding_id_from(auth)
+            _any_ok = False
             for tool in tools:
                 op = tool.get("operation") or {}
                 required = (tool.get("input_schema") or {}).get("required") or []
-                if op.get("http_method") == "GET" and not required:
-                    from backend.mcp.openapi_executor import execute_openapi_tool
-                    # §6.4: preserve source provenance independently of test
-                    # results — keep the prior _validation (provenance lives
-                    # there) and let record_read_probe carry it forward.
-                    tool["operation"] = op
-                    await factory.mcp_repo.cache_tools(mcp_id, tools)
+                if op.get("http_method") != "GET" or required:
+                    continue
+                # §6.4: preserve source provenance independently of test
+                # results — keep the prior _validation (provenance lives
+                # there) and let record_read_probe carry it forward.
+                tool["operation"] = op
+                try:
                     result = await execute_openapi_tool(
                         mcp, tool, {}, user_id=user.user_id, secrets_repo=factory.secrets_repo,
                     )
-                    probe = {"status": "probed", "ok": result.get("ok"), "http_status": result.get("status"), "tool_name": tool.get("tool_name")}
-                    if result.get("ok") is True:
-                        from backend.services.tool_validation import credential_binding_id_from, record_read_probe
-                        auth = mcp.get("auth") or {}
-                        if isinstance(auth, str):
-                            import json
-                            auth = json.loads(auth)
-                        tested = record_read_probe(tool, mcp.get("spec_hash"),
-                                                   credential_binding_id_from(auth))
-                        tools = [tested if t.get("tool_name") == tool.get("tool_name") else t for t in tools]
-                        await factory.mcp_repo.cache_tools(mcp_id, tools)
-                        await factory.mcp_repo.register_mcp({**mcp, "trust_tier": "verified"})
-                    break
+                except Exception as exc:
+                    result = {"ok": False, "error": str(exc)[:200]}
+                probes.append({"tool_name": tool.get("tool_name"),
+                               "ok": result.get("ok"),
+                               "http_status": result.get("status")})
+                if not probe.get("ok") and result.get("ok") is not None:
+                    probe = {"status": "probed", "ok": result.get("ok"),
+                             "http_status": result.get("status"),
+                             "tool_name": tool.get("tool_name")}
+                if result.get("ok") is True:
+                    _any_ok = True
+                    tested = record_read_probe(tool, mcp.get("spec_hash"), _binding)
+                    tools = [tested if t.get("tool_name") == tool.get("tool_name") else t
+                             for t in tools]
+            if probes:
+                await factory.mcp_repo.cache_tools(mcp_id, tools)
+                if _any_ok:
+                    await factory.mcp_repo.register_mcp({**mcp, "trust_tier": "verified"})
             if probe.get("status") == "skipped":
                 return {"status": "untested", "tools_discovered": len(tools), "probe": probe}
             healthy = probe.get("ok") is True

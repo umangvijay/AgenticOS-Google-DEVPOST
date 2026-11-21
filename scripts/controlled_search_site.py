@@ -97,6 +97,8 @@ _PAGE = """<!doctype html><html><head><meta charset="utf-8">
 </body></html>"""
 
 
+_JOBS_DATA = {'jobs': [{'id': 'j1', 'title': 'Software Engineering Intern — Backend', 'employer': 'Northwind Labs', 'location': 'Remote (US)', 'remote': True, 'open': True, 'url': 'http://sandtable-controlled-site:8777/jobs/j1', 'posted_at': '2026-11-18'}, {'id': 'j2', 'title': 'Software Engineering Intern — Platform', 'employer': 'Contoso Systems', 'location': 'Berlin, DE', 'remote': False, 'open': True, 'url': 'http://sandtable-controlled-site:8777/jobs/j2', 'posted_at': '2026-11-19'}, {'id': 'j3', 'title': 'Software Engineer Intern — Infrastructure', 'employer': 'Globex', 'location': 'Remote (EU)', 'remote': True, 'open': False, 'url': 'http://sandtable-controlled-site:8777/jobs/j3', 'posted_at': '2026-11-10'}, {'id': 'j4', 'title': 'Site Reliability Engineering Intern', 'employer': 'Initech', 'location': 'Remote (global)', 'remote': True, 'open': True, 'url': 'http://sandtable-controlled-site:8777/jobs/j4', 'posted_at': '2026-11-20'}]}
+
 _OPENAPI_SPEC = {
     "openapi": "3.0.3",
     "info": {"title": "Controlled Shop API", "version": "1.0.0",
@@ -113,6 +115,12 @@ _OPENAPI_SPEC = {
             "parameters": [{"name": "q", "in": "query", "required": True,
                             "schema": {"type": "string"}}],
             "responses": {"200": {"description": "A fresh verification code"}}}},
+        "/jobs": {"get": {
+            "operationId": "listJobs",
+            "summary": "List currently open internship postings; pass remote=true for remote-only",
+            "parameters": [{"name": "remote", "in": "query", "required": False,
+                            "schema": {"type": "string"}}],
+            "responses": {"200": {"description": "Open postings with employer, location, remote flag and link"}}}},
     },
 }
 
@@ -142,6 +150,17 @@ class H(BaseHTTPRequestHandler):
         elif parsed.path == "/gen-code":
             q = (parse_qs(parsed.query).get("q") or [""])[0]
             body = json.dumps({"q": q, "code": _fresh_code(q)}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif parsed.path == "/jobs":
+            import json as _json
+            remote_only = (parse_qs(parsed.query).get("remote") or [""])[0] in ("1", "true", "yes")
+            jobs = [j for j in _JOBS_DATA["jobs"] if j["open"] and
+                    (j["remote"] or not remote_only)]
+            body = _json.dumps({"jobs": jobs}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))

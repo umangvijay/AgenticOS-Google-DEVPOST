@@ -1300,6 +1300,13 @@ class WorkflowEngine:
                         readable = f"Page: {payload[key]} (HTTP {payload['http_status']})"
                         break
                 records = payload.get("records") or payload.get("items") or payload.get("body")
+                if isinstance(records, dict):
+                    # Wrapped payloads: {"jobs": [...]} / {"results": [...]} —
+                    # the first list value is the record set.
+                    for v in records.values():
+                        if isinstance(v, list):
+                            records = v
+                            break
                 if readable is None and isinstance(records, list) and records:
                     lines = []
                     for rec in records[:10]:

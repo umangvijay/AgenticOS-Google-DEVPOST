@@ -341,6 +341,16 @@ def _persist_artifact_remote(metadata: Dict[str, Any], dest: Path) -> None:
 def save_user_files(user_id: str, name: str, files: List[Dict[str, str]]) -> Dict[str, Any]:
     """Persist arbitrary agent-produced files as a downloadable artifact.
     Used by the create_files orchestrator tool (reports, CSVs, code, docs)."""
+    # Input validation at the boundary: a model can emit `files` as a list
+    # of lists (or a bare list) — a TypeError deep in the delivery path
+    # ("the JSON object must be str... not list") otherwise surfaces as an
+    # opaque crash (observed on a specialist's stray create_files call).
+    if not isinstance(files, list) or not files or not all(
+            isinstance(f, dict)
+            and isinstance(f.get("path"), str)
+            and isinstance(f.get("content"), str) for f in files):
+        raise ArtifactError(
+            "Each file must be an object with string 'path' and string 'content'")
     import re as _re
     import uuid as _uuid
     safe_name = _re.sub(r"[^a-zA-Z0-9_-]+", "-", (name or "files").strip()).strip("-").lower()[:40] or "files"

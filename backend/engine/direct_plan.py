@@ -322,6 +322,45 @@ def _mcp_tasks(text: str, url: Optional[str], prior_goal: str = "") -> List[Task
     ]
 
 
+_COMPARE_FEEDS = re.compile(
+    r"\b(compare|dedup|deduplicate|merge|combine)\b[^.?!]{0,200}"
+    r"feeds?/a[^.?!]{0,200}feeds?/b|\b(compare|dedup|deduplicate|merge|combine)\b"
+    r"[^.?!]{0,200}feeds?/b[^.?!]{0,200}feeds?/a", re.I)
+
+
+def _compare_feeds_tasks(text: str) -> Optional[WorkflowDefinition]:
+    """§4.5: a parent that delegates two INDEPENDENT source reads to two
+    NAMED specialists, then merges. The specialists are user-installed
+    plugin agents bound to one feed tool each (least privilege); the merge
+    step depends on BOTH and receives both outputs in its context."""
+    urls = re.findall(r"https?://[^\s\"'<>]*feeds?/[ab]", text or "", re.I)
+    if len(urls) < 2:
+        return None
+    has_a = any(u.lower().rstrip("/").endswith("feeds/a") for u in urls)
+    has_b = any(u.lower().rstrip("/").endswith("feeds/b") for u in urls)
+    if not (has_a and has_b):
+        return None
+    url_a = next(u for u in urls if u.lower().rstrip("/").endswith("feeds/a"))
+    url_b = next(u for u in urls if u.lower().rstrip("/").endswith("feeds/b"))
+    return WorkflowDefinition(tasks=[
+        TaskDefinition(task_id="feed-a", agent="feed-specialist-a",
+                       input_data={"goal": f"Read the job feed at {url_a} and return its records verbatim as JSON."},
+                       timeout_seconds=240),
+        TaskDefinition(task_id="feed-b", agent="feed-specialist-b",
+                       input_data={"goal": f"Read the job feed at {url_b} and return its records verbatim as JSON."},
+                       timeout_seconds=240),
+        TaskDefinition(task_id="merge-1", agent="OrchestratorAgent",
+                       dependencies=["feed-a", "feed-b"],
+                       input_data={"goal": (
+                           "Merge the two specialist results below into ONE deduplicated shortlist. "
+                           "Records with the same id appear once. For each entry state its source "
+                           "(feed A, feed B, or both). Do not invent entries.\n\n"
+                           "SPECIALIST A RESULT:\n{{tasks.feed-a.output}}\n\n"
+                           "SPECIALIST B RESULT:\n{{tasks.feed-b.output}}")},
+                       timeout_seconds=300),
+    ])
+
+
 def _email_tasks(goal: str, mcp_task_id: Optional[str] = None) -> List[TaskDefinition]:
     recipients = extract_emails(goal)
     deps = [mcp_task_id] if mcp_task_id else []
@@ -456,6 +495,11 @@ def plan_from_goal(goal: str, prior_goal: str = "", catalog: Optional[Sequence[A
 
     health_words = ("health", "uptime", "status code", "is it up", "site health", "check the health")
     http_words = ("fetch", "get ", "http get", "call ", "request ")
+    # §4.5: compare/dedupe across TWO feed URLs delegates to the named
+    # specialists BEFORE anything else claims the URLs.
+    compare = _compare_feeds_tasks(text)
+    if compare:
+        return compare
     wants_mcp = _wants_mcp(text, prior_goal=prior_goal, url=url)
     wants_email = any(w in lowered for w in EMAIL_WORDS)
 
@@ -472,6 +516,9 @@ def plan_from_goal(goal: str, prior_goal: str = "", catalog: Optional[Sequence[A
         prior_url = _url(prior_goal)
         new_url = bool(url and url != prior_url)
         if reuse_existing and not new_apps and not new_url:
+            compare = _compare_feeds_tasks(text)
+            if compare:
+                return compare
             return WorkflowDefinition(tasks=[_orchestrator_task(text, timeout=180)])
 
     # §Phase2/2.3: an explicit named-operation request dispatches the SAVED

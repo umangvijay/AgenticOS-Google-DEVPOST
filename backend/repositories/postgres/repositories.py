@@ -1022,6 +1022,16 @@ class _LegacyPostgresBrowserSessionRepository(_Base):
     async def close_session(self, session_id):
         await self.transition(session_id, "CLOSED")
 
+    async def rebind_run(self, session_id: str, run_id: str,
+                         task_id: str, lease_seconds: int) -> None:
+        """§5.1 same-session handback: rebind the owning run/task and
+        renew the lease (sqlite parity)."""
+        await self.db.execute(
+            """UPDATE pg_browser_sessions SET run_id=$2, task_id=$3,
+                 lease_expires_at=now() + ($4 || ' seconds')::interval
+               WHERE session_id=$1""",
+            session_id, run_id, task_id, str(lease_seconds))
+
     async def create_session(self, session: Dict[str, Any]) -> str:
         sid = session.get("session_id") or f"bs-{uuid.uuid4().hex[:12]}"
         await self.db.execute(
@@ -2297,6 +2307,14 @@ class PostgresScheduleEngineRepository(_Base):
         row = await self.db.fetch_one(
             "SELECT * FROM pg_schedule_full WHERE id=$1", schedule_id)
         return self._shape(row) if row else None
+
+    async def get_execution_history(self, schedule_id: str,
+                                    limit: int = 10) -> List[Dict[str, Any]]:
+        """sqlite parity: the overlap-cap check reads the recent firings."""
+        return await self.db.fetch_all(
+            "SELECT run_id, status, triggered_at AS created_at "
+            "FROM pg_schedule_executions WHERE schedule_id=$1 "
+            "ORDER BY triggered_at DESC LIMIT $2", schedule_id, limit)
 
     async def record_execution(self, schedule_id: str, run_id: str,
                                status: str) -> None:

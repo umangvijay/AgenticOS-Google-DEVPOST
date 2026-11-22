@@ -21,6 +21,8 @@ from typing import Optional
 
 from backend.repositories.wait_repository import get_wait_repo
 from backend.services.connector_eligibility import evaluate_capability_readiness
+from backend.services.approvals_engine import ApprovalRequiredException
+from backend.services.auth_challenges import ChallengePause
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 
@@ -184,11 +186,37 @@ async def invoke_built_capability(router, workflow_repo, context, inputs):
                     arguments = inputs.get("arguments", {})
                     if not isinstance(arguments, dict):
                         raise ValueError("Tool arguments must be an object")
+                    import logging as _logging
+                    _log = _logging.getLogger(__name__)
                     try:
-                        return await router.execute_tool_safe(
+                        _log.error("PINNED-DISPATCH %s starting (args keys %s)",
+                                     pinned, sorted(arguments.keys()))
+                        out = await router.execute_tool_safe(
                             pinned, arguments, context=context)
+                        _log.error("PINNED-DISPATCH %s completed ok", pinned)
+                        return out
+                    except (ApprovalRequiredException, ChallengePause):
+                        _log.error("PINNED-DISPATCH %s parked for approval", pinned)
+                        raise
+                    except Exception as _exc:
+                        _log.error("PINNED-DISPATCH %s failed: %s: %s",
+                                     pinned, type(_exc).__name__, str(_exc)[:200])
+                        # §5.1: approval parks and security challenges MUST
+                        # propagate — the engine parks the task and the user
+                        # resolves it. Swallowing them here silently re-routed
+                        # browser actions into the build queue (observed live:
+                        # runOnSite parked on a failed build instead of the
+                        # tool-approval the policy raised).
+                        raise
                     except Exception:
-                        pass  # fall through to resolution for the named reason
+                        # §5.1: the pinned failure must be VISIBLE — a silent
+                        # fall-through hid the real browser failure behind a
+                        # confusing build attempt.
+                        import logging as _logging
+                        _logging.getLogger(__name__).warning(
+                            "Pinned dispatch of %s failed; falling through to "
+                            "installed-operation resolution", pinned, exc_info=True)
+                        pass
                 installed = await _resolve_installed_operation(
                     router, context.get("user_id"), operation)
                 if installed is not None:

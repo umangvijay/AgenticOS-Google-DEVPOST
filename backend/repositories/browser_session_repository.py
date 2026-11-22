@@ -336,6 +336,17 @@ class BrowserSessionRepository:
             (owner_user_id, epoch_now()))
         return [dict(r) for r in rows]
 
+    async def rebind_run(self, session_id: str, run_id: str,
+                         task_id: str, lease_seconds: int) -> None:
+        """§5.1 same-session handback: a follow-up run re-attaches to the
+        session the user returned — rebind the owning run/task and renew
+        the lease so the dock binds it to the RESUMED run."""
+        await self.db.execute(
+            "UPDATE browser_sessions SET run_id=?, task_id=?, "
+            "lease_expires_at=? WHERE session_id=?",
+            (run_id, task_id, epoch_now() + lease_seconds, session_id))
+        await self.db.commit()
+
     async def register_worker_session(
             self, *, session_id: str, worker_id: str, endpoint: str,
             owner_user_id: str, run_id: str, task_id: str,

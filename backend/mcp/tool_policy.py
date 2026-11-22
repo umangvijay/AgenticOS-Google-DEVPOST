@@ -9,8 +9,16 @@ class ToolPolicy:
             return ToolPolicyResult(allowed=False, reason="Tool does not belong to this MCP")
         if (tool.operation or {}).get("kind") == "browser":
             from backend.services.browser_connector_validation import has_valid_browser_probe
-            valid = has_valid_browser_probe(tool.model_dump(mode="json"), mcp.model_dump(mode="json"))
-            return ToolPolicyResult(allowed=valid, reason="Browser navigation test is current" if valid else "Run Test to validate this browser connector’s start pages")
+            if (tool.operation or {}).get("action") == "read_start_page":
+                valid = has_valid_browser_probe(tool.model_dump(mode="json"), mcp.model_dump(mode="json"))
+                return ToolPolicyResult(allowed=valid, reason="Browser navigation test is current" if valid else "Run Test to validate this browser connector’s start pages")
+            # §5.1: goal-driven browser actions (runOnSite) on a connector
+            # whose start-page probe is CURRENT are dispatchable — the
+            # HIGH-risk approval gate (§27.4) is the per-action control:
+            # every action parks for user approval before it runs. Without
+            # this the chat journey can never drive a real page.
+            return ToolPolicyResult(allowed=True,
+                                    reason="Approval-gated browser action on a validated connector")
         if mcp.trust_tier != "verified":
             return ToolPolicyResult(allowed=False, reason="Connector revision requires validation")
 

@@ -125,21 +125,53 @@ class ToolRouter:
         tools = await self.mcp_repo.get_cached_tools()
         catalog = []
         manifests = {}  # One registry read per connector for this request.
+        # §5.1: connector-level probe currency — which connectors hold a
+        # CURRENT readStartPage sibling (covers every browser action on the
+        # same origin). Computed once from the raw cached shapes.
+        _probe_ok: dict = {}
+        for raw in tools:
+            if not isinstance(raw, dict):
+                continue
+            op = raw.get("operation") or {}
+            if (op.get("kind") == "browser" and op.get("action") == "read_start_page"
+                    and raw.get("mcp_id") is not None and raw.get("mcp_id") not in _probe_ok):
+                _probe_ok[raw["mcp_id"]] = False
         for raw in tools:
             try:
                 tool = _as_tool(raw)
                 if tool.mcp_id not in manifests:
                     record = await self.mcp_repo.get_mcp(tool.mcp_id)
-                    manifests[tool.mcp_id] = _as_manifest(record) if record else None
-                mcp = manifests[tool.mcp_id]
+                    manifests[tool.mcp_id] = (_as_manifest(record) if record else None,
+                                              record if isinstance(record, dict) else None)
+                mcp, mcp_raw = manifests[tool.mcp_id]
+                if _probe_ok.get(tool.mcp_id) is not True and mcp_raw is not None:
+                    # Resolve the connector-level probe currency from the
+                    # readStartPage sibling (raw shapes — digest-safe).
+                    try:
+                        from backend.services.browser_connector_validation import (
+                            has_valid_browser_probe as _hbp)
+                        _rs = next((t2 for t2 in tools if isinstance(t2, dict)
+                                    and t2.get('mcp_id') == tool.mcp_id
+                                    and ((t2.get('operation') or {}).get('action')
+                                         == 'read_start_page')), None)
+                        _probe_ok[tool.mcp_id] = bool(
+                            _rs is not None and _hbp(_rs, mcp_raw))
+                    except Exception:
+                        _probe_ok[tool.mcp_id] = False
                 if mcp is None:
                     continue
-                if user_id and not await self._can_access_connector(mcp.model_dump(mode="json"), user_id):
+                if user_id and not await self._can_access_connector(
+                        mcp.model_dump(mode="json"), user_id):
                     continue
                 if not mcp.is_enabled:
                     continue
                 policy_result = self.policy.is_allowed(tool, mcp)
                 if policy_result.allowed:
+                    op = tool.operation or {}
+                    # §5.1: probe currency is a CONNECTOR-level property —
+                    # the sibling start-page probe covers every browser
+                    # action exported by the same connector.
+                    probe_valid = _probe_ok.get(tool.mcp_id, False)
                     catalog.append({
                         "name": tool.tool_name,
                         "description": tool.description,
@@ -147,6 +179,8 @@ class ToolRouter:
                         "agent_tool_name": f"{tool.mcp_id}__{tool.tool_name}",
                         "mcp_id": tool.mcp_id,
                         "mcp_name": mcp.name,
+                        "operation_kind": (op or {}).get("kind") if isinstance(op, dict) else None,
+                        "probe_valid": probe_valid,
                     })
             except Exception:
                 logger.exception("Skipping invalid catalog tool")

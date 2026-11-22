@@ -193,7 +193,34 @@ class WebAgent:
             )
 
         existing = get_session(run_id or "", task_id or "") if (run_id and task_id) else None
-        owns_browser = existing is None
+        # §5.1 same-session handback: when the user returns control, the
+        # adopted session STAYS ALIVE on this worker. A follow-up run
+        # re-attaches to it (same session id, same page) instead of
+        # launching a fresh browser — the agent sees exactly the page the
+        # user left open.
+        handback_managed = None
+        if existing is None and user_id and run_id:
+            try:
+                from backend.api.routers.browser_viewer import get_browser_service as _gbs
+                _bsvc = _gbs()
+            except Exception:
+                _bsvc = None
+            if _bsvc is not None:
+                import time as _time
+                for _managed in list(_bsvc._sessions.values()):
+                    if _managed.owner_user_id != user_id or _managed.state != "running":
+                        continue
+                    if not _managed._page:
+                        continue
+                    _origin_now = ""
+                    try:
+                        _origin_now = _registrable_domain(urlparse(_managed._page.url).hostname or "")
+                    except Exception:
+                        pass
+                    if _origin_now and _origin_now == _registrable_domain(parsed.hostname):
+                        handback_managed = _managed
+                        break
+        owns_browser = existing is None and handback_managed is None
 
         # §4.14 truthful recovery: resume evidence (a persisted challenge
         # pause) with NO live session means the worker lost the browser —
@@ -342,6 +369,54 @@ class WebAgent:
                 goal = existing.goal or goal
                 max_steps = existing.max_steps or max_steps
                 history.append("Resumed after human completed the security challenge")
+            elif handback_managed is not None:
+                # §5.1: the user returned control — re-attach to THEIR live
+                # session (same session id, same page) and navigate to the
+                # requested start URL within it. The agent reads the page
+                # afresh; nothing about the user's state is lost.
+                pw = handback_managed._playwright
+                browser = handback_managed._browser
+                context = handback_managed._context
+                page = handback_managed._page
+                allowed_domains = set(handback_managed.allowed_origins or []) or allowed_domains
+                # Observe the CURRENT page afresh: navigate only when the
+                # requested start_url is a DIFFERENT location than the one
+                # the user left open. Same location → read what is on
+                # screen (the §5.1 handback contract).
+                from urllib.parse import urlsplit as _split
+                _cur = _split(page.url or "")
+                _req = _split(start_url)
+                _same_page = (_cur.netloc, _cur.path, _cur.query) == (_req.netloc, _req.path, _req.query)
+                if not _same_page:
+                    await page.goto(start_url, wait_until="domcontentloaded", timeout=ACTION_TIMEOUT_MS)
+                    history.append("Re-attached to the session you returned; navigating to "
+                                   + start_url)
+                else:
+                    history.append("Re-attached to the session you returned — reading the "
+                                   "page as you left it")
+                if bs_repo is not None:
+                    from backend.services.capacity_service import WORKER_ID
+                    from backend.models.browser_session import (
+                        ownership_epoch as _own_epoch,
+                    )
+                    _lease = max(300, max_steps * 60)
+                    await bs_repo.rebind_run(
+                        handback_managed.session_id, run_id, task_id, _lease)
+                    durable_session = await bs_repo.get_session(handback_managed.session_id)
+                    if durable_session is not None:
+                        from dataclasses import replace as _replace
+                        durable_session = _replace(
+                            durable_session,
+                            owner_epoch=_own_epoch(user_id or "anonymous",
+                                                   durable_session.session_id,
+                                                   WORKER_ID, 1))
+                put_session(run_id or "", task_id or "", BrowserSession(
+                    playwright=pw, browser=browser, context=context, page=page,
+                    allowed_domains=allowed_domains, secrets=secrets, goal=goal,
+                    history=history, steps=steps, step_num=0, max_steps=max_steps,
+                    url=start_url, headed=False,
+                    extra={"durable_session_id": handback_managed.session_id},
+                ))
             else:
                 pw = await async_playwright().start()
                 browser = await pw.chromium.launch(headless=True)
@@ -371,8 +446,9 @@ class WebAgent:
 
             if durable_session is None:
                 raise WebAgentError("Durable browser session is required")
-            managed_session = await browser_service.adopt_session(
-                durable_session, playwright=pw, browser=browser, context=context, page=page)
+            managed_session = (handback_managed if handback_managed is not None
+                               else await browser_service.adopt_session(
+                durable_session, playwright=pw, browser=browser, context=context, page=page))
             last_effective = None
             ineffective_repeats = 0
 
@@ -696,7 +772,43 @@ class WebAgent:
         except ChallengePause:
             raise
         finally:
-            if not paused:
+            # §5.1: keep-alive handback — when the run finished the task
+            # WITHOUT a human challenge, the browser session stays ALIVE
+            # for a short window so the user's follow-up ("continue", "read
+            # the code now") re-attaches to the SAME tab and the agent sees
+            # exactly the page state the user left. The sweep reclaims it
+            # when the keep-alive expires. A failed/crashed run still tears
+            # down (nothing worth resuming).
+            handback_keepalive = (
+                not paused and success and page is not None
+                and durable_session is not None)
+            if handback_keepalive:
+                _KEEP_ALIVE_S = 600
+                try:
+                    if bs_repo is not None:
+                        await bs_repo.rebind_run(
+                            durable_session.session_id, run_id, task_id, _KEEP_ALIVE_S)
+                    # Refresh the durable record so the dock keeps rendering
+                    # the live view (lease renewed above).
+                    if durable_session.lease_expires_at < __import__("time").time() + _KEEP_ALIVE_S:
+                        pass  # rebind_run already extended the durable lease
+                except Exception:
+                    logger.debug("handback keep-alive renewal failed", exc_info=True)
+                # The managed session stays in browser_service._sessions —
+                # the dock keeps its live view; the next run re-attaches.
+                local_session = BrowserSession(
+                    playwright=pw, browser=browser, context=context, page=page,
+                    allowed_domains=allowed_domains, secrets=secrets, goal=goal,
+                    history=history, steps=steps, step_num=0, max_steps=max_steps,
+                    challenge_type="", url=final_url,
+                    extra={"durable_session_id": durable_session.session_id,
+                           "owner_epoch": durable_session.owner_epoch,
+                           "handback_keepalive": True},
+                    created_at=0)
+                put_session(run_id or durable_session.session_id, task_id or "", local_session)
+                put_session("__handback__:" + durable_session.session_id,
+                            durable_session.session_id, local_session)
+            elif not paused:
                 from contextlib import AsyncExitStack
                 async with AsyncExitStack() as cleanup_stack:
                     if managed_session is not None:

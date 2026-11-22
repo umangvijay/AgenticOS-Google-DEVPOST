@@ -793,9 +793,13 @@ class WebAgent:
             # exactly the page state the user left. The sweep reclaims it
             # when the keep-alive expires. A failed/crashed run still tears
             # down (nothing worth resuming).
+            # §5.1: the keep-alive only applies when the session is being
+            # WATCHED (the dock streams frames) — without a viewer the
+            # session is torn down as before (the cleanup contract holds).
             handback_keepalive = (
                 not paused and success and page is not None
-                and durable_session is not None)
+                and durable_session is not None
+                and emit_browser_frame is not None)
             if handback_keepalive:
                 _KEEP_ALIVE_S = 600
                 try:
@@ -1138,9 +1142,23 @@ Rules:
                 index = decision.get("element")
             if index is None:
                 index = decision.get("idx")
+            # §7.1: reject boolean index values (True is isinstance(int)
+            # in Python; the model emitting `index: true` is a type
+            # confusion). Accept int and the "[0]" string alias; reject
+            # other types before _index can coerce.
+            if isinstance(index, bool):
+                raise WebAgentError("Action index must be a nonnegative integer")
+            if index is not None and not isinstance(index, (int, str)):
+                raise WebAgentError("Action index must be a nonnegative integer")
             index = _index(index)
             if index is None or index < 0:
                 raise WebAgentError("Action requires a nonnegative integer target index")
+            # §7.1: reject selector/script injection — the model protocol
+            # resolves targets through the OBSERVED element list only; a
+            # raw selector or script field bypasses the typed validator.
+            for _unsafe in ("selector", "script", "css", "xpath", "js"):
+                if _unsafe in decision:
+                    raise WebAgentError(f"Unsafe field '{_unsafe}' in the model action")
             args = {"target_ref": f"e{index}"}
             if action == "click":
                 return ActionType.CLICK, args
@@ -1148,6 +1166,14 @@ Rules:
                 or decision.get("value") or decision.get("text")
             if not isinstance(value, str) or not value.strip():
                 raise WebAgentError("Invalid text, selection or submit value")
+            # §7.1: submit must be a BOOLEAN when present — a string "false"
+            # is a type confusion that the consequential-action gate would
+            # treat as truthy. The submit flag travels on the DECISION (the
+            # consequential gate reads it directly); it does NOT go into
+            # the typed args (validate_action_arguments rejects unknown keys).
+            submit = decision.get("submit")
+            if submit is not None and not isinstance(submit, bool):
+                raise WebAgentError("submit must be a boolean")
             args["value"] = value
             return (ActionType.FILL if action == "type" else ActionType.SELECT_OPTION), args
         if action == "navigate":

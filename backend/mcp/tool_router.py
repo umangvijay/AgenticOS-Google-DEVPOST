@@ -534,40 +534,15 @@ class ToolRouter:
                     execute_fn=execute_fn,
                     retry_safe=False,
                 )
-                if result.blocked and "uncertain" in (result.reason or "").lower():
-                    # §6.1: reconcile against the EFFECT record — a browser
-                    # action that recorded NO external effects touched
-                    # nothing at the destination, so the outcome is KNOWN
-                    # (failed), the ledger must NOT park as uncertain, and
-                    # the retry may proceed (this blocked every retry of
-                    # the browser journey, observed live).
-                    try:
-                        from backend.repositories.effect_repository import (
-                            get_effect_repo)
-                        _fx = get_effect_repo()
-                        # Reconcile ONLY when the effect ledger is available
-                        # AND shows no recorded effects for this run — the
-                        # outcome is then KNOWN (nothing reached the
-                        # destination). Without the ledger we cannot know,
-                        # so the uncertain park stands (§3.4 contract).
-                        if _fx is not None and run_id:
-                            effects = await _fx.effects_for_run(run_id)
-                            if not effects:
-                                await self.idempotency_guard.repo.reconcile_uncertain(
-                                    execution_key, "failed")
-                                result = await self.idempotency_guard.execute_once(
-                                    workflow_id=workflow_id,
-                                    task_id=task_id,
-                                    tool_name=agent_tool_name,
-                                    arguments=arguments,
-                                    execute_fn=execute_fn,
-                                    retry_safe=False,
-                                )
-                    except ToolRouterError:
-                        raise
-                    except Exception:
-                        pass
                 if result.blocked:
+                    # §3.4/§7.1: an uncertain outcome STAYS uncertain until
+                    # a destination read-back or provider-side check confirms
+                    # the outcome. An empty local effect ledger CANNOT
+                    # establish that a remote service didn't accept a write
+                    # just before the worker lost its acknowledgement. The
+                    # user must reconcile the destination before the write
+                    # is retried (the test's manual reconcile_uncertain call
+                    # is the contract).
                     raise ToolRouterError(f"Idempotency blocked execution: {result.reason}")
                 output = result.result
             else:

@@ -33,11 +33,9 @@ _LOCK = threading.Lock()
 
 _SHOP_DATA = {
     "items": [
-        {"title": "Notebook, spiral, A5 — dotted", "category": "Stationery", "score": 4.5},
-        {"title": "Blue notebook, hardcover, A4", "category": "Stationery", "score": 7.9},
-        {"title": "Ballpoint pen, 12-pack", "category": "Stationery", "score": 3.2},
-        {"title": "Desk organizer, bamboo", "category": "Office", "score": 14.0},
-        {"title": "Sticky notes, assorted colors", "category": "Office", "score": 2.8},
+        {"title": "Notebook, spiral, A5", "id": "item-1"},
+        {"title": "Blue notebook, hardcover, A4", "id": "item-2"},
+        {"title": "Ballpoint pen, 12-pack", "id": "item-3"},
     ]}
 
 
@@ -99,6 +97,22 @@ _PAGE = """<!doctype html><html><head><meta charset="utf-8">
 
 _FEEDS = {
     "a": {"records": [
+        {"id": "fw-2211", "title": "Firmware Security Intern", "employer": "Bixel Dynamics",
+         "url": "http://sandtable-controlled-site:8777/jobs/fw-2211", "remote": True, "open": True},
+        {"id": "sh-905", "title": "Shared Robotics Intern", "employer": "Kestrel Robotics",
+         "url": "http://sandtable-controlled-site:8777/jobs/sh-905", "remote": True, "open": True},
+    ]},
+    "b": {"records": [
+        {"id": "ml-3307", "title": "ML Platform Intern", "employer": "Vector Fields",
+         "url": "http://sandtable-controlled-site:8777/jobs/ml-3307", "remote": True, "open": True},
+        {"id": "sh-905", "title": "Shared Robotics Intern", "employer": "Kestrel Robotics",
+         "url": "http://sandtable-controlled-site:8777/jobs/sh-905", "remote": True, "open": True},
+    ]},
+}
+_TRACKER = {"records": []}
+
+_JOBS = {
+    "a": {"records": [
         {"id": "fx-4410", "title": "FRESH Data Platform Intern", "employer": "Lumen Analytics",
          "url": "http://sandtable-controlled-site:8777/jobs/fx-4410", "remote": True, "open": True},
         {"id": "fw-2211", "title": "Firmware Security Intern", "employer": "Bixel Dynamics",
@@ -140,6 +154,15 @@ _OPENAPI_SPEC = {
             "operationId": "listFeedB",
             "summary": "Read feed B (fresh records)",
             "responses": {"200": {"description": "Feed B records"}}}},
+        "/tracker": {"post": {
+            "operationId": "updateTracker",
+            "summary": "Upsert records into the tracker (dedup by id)",
+            "requestBody": {"content": {"application/json": {"schema": {
+                "type": "object",
+                "properties": {"records": {"type": "array", "items": {
+                    "type": "object", "properties": {
+                        "id": {"type": "string"}, "title": {"type": "string"}}}}}}}}},
+            "responses": {"200": {"description": "Tracker updated"}}}},
         "/jobs": {"get": {
             "operationId": "listJobs",
             "summary": "List currently open internship postings; pass remote=true for remote-only",
@@ -175,6 +198,13 @@ class H(BaseHTTPRequestHandler):
         elif parsed.path == "/gen-code":
             q = (parse_qs(parsed.query).get("q") or [""])[0]
             body = json.dumps({"q": q, "code": _fresh_code(q)}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif parsed.path == "/tracker":
+            body = json.dumps({"records": _TRACKER["records"]}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -257,6 +287,27 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+        if parsed.path == "/tracker":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+            items = body.get("records") or body.get("items") or []
+            if not isinstance(items, list):
+                items = [items]
+            for item in items:
+                if isinstance(item, dict) and item.get("id"):
+                    existing = next((r for r in _TRACKER["records"]
+                                     if r.get("id") == item["id"]), None)
+                    if existing:
+                        existing.update(item)
+                    else:
+                        _TRACKER["records"].append(dict(item))
+            out = json.dumps({"ok": True, "count": len(_TRACKER["records"])}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         if parsed.path != "/gen-code":
             self.send_response(404)
             self.end_headers()

@@ -899,10 +899,20 @@ class PostgresApprovalRepository(_Base):
 # ═══════════════════════════════════════════════════════════════════════
 
 class PostgresEffectRepository(_Base):
-    async def prepare_effect(self, effect: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+    async def prepare_effect(self, effect) -> Tuple[Dict[str, Any], bool]:
         """Digest-anchored prepare: one ACTIVE effect per
         (owner, operation, digest). Concurrent prepares serialize on the
-        unique partial index; the loser returns the winner's identity."""
+        unique partial index; the loser returns the winner's identity.
+        §6.1: accept Effect model objects AND dicts — the callers pass
+        both shapes (the sqlite repo handles models natively; the pg repo
+        crashed with AttributeError on a model, blocking every POST write
+        through a forged connector)."""
+        if hasattr(effect, "model_dump"):
+            effect = effect.model_dump(mode="json")
+        elif hasattr(effect, "__dict__"):
+            effect = vars(effect).copy()
+        elif not isinstance(effect, dict):
+            effect = {"effect_id": str(effect)}
         effect_id = effect.get("effect_id") or f"fx_{uuid.uuid4().hex[:24]}"
         async with self.db.pool.acquire() as conn:
             async with conn.transaction():
@@ -914,7 +924,19 @@ class PostgresEffectRepository(_Base):
                     effect.get("operation_name", ""),
                     effect.get("request_digest", ""))
                 if existing is not None:
-                    return self._shape(dict(existing)), False
+                    from backend.models.effect import Effect as _EM, EffectState as _ES
+                    _st = existing.get("state") or "PREPARED"
+                    try:
+                        _st = _ES(_st)
+                    except ValueError:
+                        _st = _ES.PREPARED
+                    return _EM(
+                        effect_id=existing.get("effect_id", ""),
+                        operation_name=existing.get("operation_name", ""),
+                        owner_user_id=existing.get("owner_user_id", ""),
+                        run_id=existing.get("run_id"), task_id=existing.get("task_id"),
+                        state=_st, request_digest=existing.get("request_digest", ""),
+                    ), False
                 await conn.execute(
                     """INSERT INTO pg_effects (effect_id, operation_name,
                          owner_user_id, run_id, task_id, target,
@@ -930,7 +952,45 @@ class PostgresEffectRepository(_Base):
                     effect.get("external_account_id"),
                     effect.get("credential_reference"),
                     effect.get("approval_reference"))
-        return await self.get_effect(effect_id), True
+        from backend.models.effect import Effect as _EM, EffectState as _ES
+        return _EM(
+            effect_id=effect_id, operation_name=effect.get("operation_name", ""),
+            owner_user_id=effect.get("owner_user_id", ""),
+            run_id=effect.get("run_id"), task_id=effect.get("task_id"),
+            state=_ES.PREPARED, request_digest=effect.get("request_digest", ""),
+            external_account_id=effect.get("external_account_id"),
+            credential_reference=effect.get("credential_reference"),
+            approval_reference=effect.get("approval_reference"),
+        ), True
+
+    async def _get_effect_model(self, effect_id: str):
+        """§6.1: the caller (effect_service.dispatch_effect) uses ATTRIBUTE
+        access (effect.effect_id, effect.state) on the returned object —
+        the pg store must return an Effect model, not a raw dict."""
+        from backend.models.effect import Effect as EffectModel, EffectState
+        row = await self.db.fetch_one(
+            "SELECT * FROM pg_effects WHERE effect_id=$1", effect_id)
+        if row is None:
+            return None
+        r = dict(row)
+        state = r.get("state") or "PREPARED"
+        try:
+            state = EffectState(state)
+        except ValueError:
+            state = EffectState.PREPARED
+        return EffectModel(
+            effect_id=r.get("effect_id", ""),
+            operation_name=r.get("operation_name", ""),
+            owner_user_id=r.get("owner_user_id", ""),
+            run_id=r.get("run_id"),
+            task_id=r.get("task_id"),
+            state=state,
+            request_digest=r.get("request_digest", ""),
+            external_account_id=r.get("external_account_id"),
+            credential_reference=r.get("credential_reference"),
+            approval_reference=r.get("approval_reference"),
+            created_at=int(r.get("created_at", 0)) if r.get("created_at") else 0,
+        )
 
     async def get_effect(self, effect_id: str) -> Optional[Dict[str, Any]]:
         row = await self.db.fetch_one(
@@ -959,10 +1019,23 @@ class PostgresEffectRepository(_Base):
                         f"(expected {expected_version})")
                 return self._shape(dict(row))
 
-    async def record_receipt(self, effect_id: str, attempt_id: str,
-                             evidence: Dict[str, Any],
-                             response_digest: str = "",
+    async def record_receipt(self, effect_id, attempt_id=None,
+                             evidence=None, response_digest: str = "",
                              provider: str = "") -> None:
+        """§6.1: accept EffectReceipt model objects AND positional args —
+        the caller passes the model (the sqlite repo handles it natively;
+        the pg repo crashed with a TypeError, blocking every POST write)."""
+        if hasattr(effect_id, "effect_id"):
+            # EffectReceipt model: extract the fields
+            receipt = effect_id
+            effect_id = receipt.effect_id
+            attempt_id = getattr(receipt, "effect_attempt_id", None) or attempt_id or ""
+            evidence = getattr(receipt, "evidence", None) or {}
+            provider = getattr(receipt, "provider", "") or provider
+        if evidence is None:
+            evidence = {}
+        if not isinstance(evidence, dict):
+            evidence = {"data": str(evidence)[:200]}
         await self.db.execute(
             """INSERT INTO pg_effect_receipts (effect_id, attempt_id,
                  provider, evidence, response_digest)

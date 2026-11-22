@@ -220,7 +220,15 @@ class ToolRouter:
             # validation' on a verified connector's POST.
             op = tool.operation if isinstance(tool.operation, dict) else (getattr(tool, "operation", None) or {})
             http_method = str((op or {}).get("http_method") or "").upper()
-            if http_method and http_method not in ("GET", "HEAD"):
+            # §5.1: goal-driven browser actions (runOnSite) ride the same
+            # connector-level probe check — the sibling start-page probe
+            # validates the connector; the §27.4 HIGH-risk approval gate is
+            # the per-action control. Without this the chat journey can
+            # never drive a real page.
+            _is_browser_action = (
+                (op or {}).get("kind") == "browser"
+                and (op or {}).get("action") != "read_start_page")
+            if (http_method and http_method not in ("GET", "HEAD")) or _is_browser_action:
                 from backend.services.tool_validation import (
                     credential_binding_id_from, has_valid_read_probe)
                 binding = credential_binding_id_from(

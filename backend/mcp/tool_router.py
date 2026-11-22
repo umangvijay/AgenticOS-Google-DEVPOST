@@ -441,6 +441,10 @@ class ToolRouter:
         # through the ledger quarantines successful reads as 'uncertain'
         # whenever the commit path blips and then blocks every retry.
         read_only = False
+        import os as _dbg_os
+        _dbg = _dbg_os.environ.get("PARK_DEBUG")
+        if _dbg:
+            print("RO_DEBUG", agent_tool_name, "repo", type(self.mcp_repo).__name__, flush=True)
         _lookup = getattr(self.mcp_repo, "get_cached_tools", None)
         if _lookup is not None:
             cached_tools = await _lookup(mcp_id)
@@ -455,6 +459,9 @@ class ToolRouter:
                     method = str(op.get("http_method") or "").upper()
                     action = str(op.get("action") or "").lower()
                     read_only = method in ("GET", "HEAD") or action.startswith("read")
+                    if _dbg:
+                        print("RO_DEBUG match", _tool_name, "method", repr(op.get("http_method")),
+                              "action", repr(op.get("action")), "read_only", read_only, flush=True)
                     break
 
         try:

@@ -99,6 +99,8 @@ _PAGE = """<!doctype html><html><head><meta charset="utf-8">
 
 _FEEDS = {
     "a": {"records": [
+        {"id": "fx-4410", "title": "FRESH Data Platform Intern", "employer": "Lumen Analytics",
+         "url": "http://sandtable-controlled-site:8777/jobs/fx-4410", "remote": True, "open": True},
         {"id": "fw-2211", "title": "Firmware Security Intern", "employer": "Bixel Dynamics",
          "url": "http://sandtable-controlled-site:8777/jobs/fw-2211", "remote": True, "open": True},
         {"id": "sh-905", "title": "Shared Robotics Intern", "employer": "Kestrel Robotics",

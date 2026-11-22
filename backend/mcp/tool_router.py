@@ -545,21 +545,24 @@ class ToolRouter:
                         from backend.repositories.effect_repository import (
                             get_effect_repo)
                         _fx = get_effect_repo()
-                        _had_effects = False
-                        if _fx is not None:
-                            effects = await _fx.effects_for_run(workflow_id)
-                            _had_effects = bool(effects)
-                        if not _had_effects:
-                            await self.idempotency_guard.repo.reconcile_uncertain(
-                                execution_key, "failed")
-                            result = await self.idempotency_guard.execute_once(
-                                workflow_id=workflow_id,
-                                task_id=task_id,
-                                tool_name=agent_tool_name,
-                                arguments=arguments,
-                                execute_fn=execute_fn,
-                                retry_safe=False,
-                            )
+                        # Reconcile ONLY when the effect ledger is available
+                        # AND shows no recorded effects for this run — the
+                        # outcome is then KNOWN (nothing reached the
+                        # destination). Without the ledger we cannot know,
+                        # so the uncertain park stands (§3.4 contract).
+                        if _fx is not None and run_id:
+                            effects = await _fx.effects_for_run(run_id)
+                            if not effects:
+                                await self.idempotency_guard.repo.reconcile_uncertain(
+                                    execution_key, "failed")
+                                result = await self.idempotency_guard.execute_once(
+                                    workflow_id=workflow_id,
+                                    task_id=task_id,
+                                    tool_name=agent_tool_name,
+                                    arguments=arguments,
+                                    execute_fn=execute_fn,
+                                    retry_safe=False,
+                                )
                     except ToolRouterError:
                         raise
                     except Exception:

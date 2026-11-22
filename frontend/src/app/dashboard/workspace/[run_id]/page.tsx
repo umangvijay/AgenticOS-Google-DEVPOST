@@ -262,6 +262,9 @@ function WorkspaceConversation({ runId }: { runId: string }) {
   const [subscriptionEpoch, setSubscriptionEpoch] = useState(0);
   const [pendingMessage, setPendingMessage] = useState<string | null>(null);
   const [awayFromBottom, setAwayFromBottom] = useState(false);
+  // §4.3: the dock is resizable — percentage of the shell the dock takes.
+  const [dockWidthPct, setDockWidthPct] = useState(32);
+  const dockResizing = useRef<{ startX: number; startPct: number } | null>(null);
   const [stopping, setStopping] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [events, setEvents] = useState<WorkflowEvent[]>([]);
@@ -472,7 +475,34 @@ function WorkspaceConversation({ runId }: { runId: string }) {
       </WorkspaceExecutionCard>
     </aside>
     {dockLayout.tabs.length > 0 && (
-      <aside aria-label="Resource dock" className="workspace-resource-dock">
+      <div
+        role="separator"
+        aria-label="Resize dock"
+        aria-orientation="vertical"
+        tabIndex={0}
+        className="workspace-dock-divider"
+        onPointerDown={(e) => {
+          (e.target as HTMLElement).setPointerCapture(e.pointerId);
+          dockResizing.current = { startX: e.clientX, startPct: dockWidthPct };
+        }}
+        onPointerMove={(e) => {
+          if (!dockResizing.current) return;
+          const shell = (e.currentTarget.parentElement as HTMLElement);
+          const width = shell.getBoundingClientRect().width;
+          if (!width) return;
+          const dx = ((e.clientX - dockResizing.current.startX) / width) * -100;
+          const next = Math.min(58, Math.max(20, dockResizing.current.startPct + dx));
+          setDockWidthPct(next);
+        }}
+        onPointerUp={() => { dockResizing.current = null; }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft") setDockWidthPct(v => Math.max(20, v - 3));
+          if (e.key === "ArrowRight") setDockWidthPct(v => Math.min(58, v + 3));
+        }}
+      />
+    )}
+    {dockLayout.tabs.length > 0 && (
+      <aside aria-label="Resource dock" className="workspace-resource-dock" style={{ width: `${dockWidthPct}%` }}>
         <WorkspacePreviewDock
           principal={principal}
           threadId={threadId}

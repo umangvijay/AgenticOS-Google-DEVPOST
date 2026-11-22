@@ -2107,7 +2107,20 @@ body {
   outline: 2px solid var(--accent, #4c8dff);
   outline-offset: 2px;
 }
-.workspace-resource-dock { flex-shrink: 0; max-width: 45%; overflow: auto; }
+.workspace-resource-dock { flex-shrink: 0; overflow: auto; }
+.workspace-dock-divider {
+  flex-shrink: 0;
+  width: 6px;
+  cursor: col-resize;
+  background: transparent;
+  border-left: 1px solid var(--border-primary);
+  touch-action: none;
+}
+.workspace-dock-divider:hover, .workspace-dock-divider:focus-visible {
+  background: var(--accent-subtle, rgba(46, 86, 196, 0.10));
+  outline: 2px solid var(--accent, #2e56c4);
+  outline-offset: -2px;
+}
 .model-selector-compact { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 8px; font-size: 12px; }
 .model-selector-compact label { margin: 0 !important; }
 .model-selector-compact select { width: auto; max-width: 100%; padding: 5px 8px; font-size: 12px; }

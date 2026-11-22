@@ -1151,6 +1151,75 @@ class WorkflowEngine:
                 task.status = TaskStatus.SKIPPED
             return {"matched": is_true, "condition": condition_str}
 
+        elif task.agent == "core.dedupe":
+            # §4.5: deterministic record dedupe across specialist outputs —
+            # a judgment-free merge the engine executes itself. Each
+            # dependency's reply carries the records (JSON fence or plain
+            # JSON); records dedupe by `id` and keep their source labels.
+            import re as _re
+            records: list = []
+            index: dict = {}
+            for dep_id in task.dependencies:
+                dep_task = next((t for t in run.tasks if t.task_id == dep_id), None)
+                if not dep_task or not dep_task.output_data:
+                    continue
+                text_out = str(dep_task.output_data.get("reply") or "")
+                parsed = None
+                fence = _re.search(r"```(?:json)?\s*(\{.*?\}|\[.*?\])\s*```", text_out, _re.S)
+                if fence:
+                    try:
+                        parsed = json.loads(fence.group(1))
+                    except Exception:
+                        parsed = None
+                if parsed is None:
+                    brace = _re.search(r"(\{[\s\S]*\}|\[[\s\S]*\])", text_out)
+                    if brace:
+                        try:
+                            parsed = json.loads(brace.group(0))
+                        except Exception:
+                            parsed = None
+                items = []
+                if isinstance(parsed, dict):
+                    for v in parsed.values():
+                        if isinstance(v, list):
+                            items = v
+                            break
+                elif isinstance(parsed, list):
+                    items = parsed
+                if not items:
+                    # §4.5: specialist replies are often markdown records —
+                    # extract (id, title) pairs from the shapes the models
+                    # actually produce: `**ID:** x / **Title:** y` lines and
+                    # `/jobs/<id>` URLs with nearby `**Title**:` values.
+                    pairs = _re.findall(
+                        r"\*\*ID:\*\*\s*([\w-]+)\s*(?:\*\*Title:\*\*\s*([^\n*]+))?",
+                        text_out)
+                    items = [{"id": pid, "title": (title or "").strip()}
+                             for pid, title in pairs]
+                    if not items:
+                        job_urls = _re.findall(r"/jobs/([\w-]+)", text_out)
+                        titles = _re.findall(
+                            r"\*\*Title\*\*:?\s*([^\n*]+)", text_out)
+                        items = [{"id": url_id,
+                                  "title": (titles[i] if i < len(titles) else url_id).strip()}
+                                 for i, url_id in enumerate(job_urls)]
+                for rec in items:
+                    if not isinstance(rec, dict):
+                        continue
+                    rid = str(rec.get("id") or "")
+                    if not rid:
+                        continue
+                    if rid in index:
+                        index[rid]["sources"].append(dep_id)
+                    else:
+                        entry = {k: v for k, v in rec.items() if k != "id"}
+                        index[rid] = {"id": rid, **entry, "sources": [dep_id]}
+                        records.append(index[rid])
+            return {"ok": True, "records": records, "count": len(records),
+                    "reply": "\n".join(
+                        f"• {r.get('title') or r.get('id')} — source: " + "/".join(r["sources"])
+                        for r in records[:20])}
+
         elif task.agent == "core.merge":
             merged = {}
             for dep_id in task.dependencies:

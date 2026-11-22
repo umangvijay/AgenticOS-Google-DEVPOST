@@ -205,8 +205,17 @@ class MeteredCall:
         """Call immediately before sending the provider request. Commits
         dispatch intent durably (§2.6): from here a crash or timeout may
         leave provider-side uncertainty, so failures no longer release the
-        hold — before this point, failures release it."""
+        hold — before this point, failures release it.
+
+        Idempotent per MeteredCall: a nested completion path can mark the
+        SAME handle twice (the first mark already moved the reservation to
+        'dispatching'); re-marking raised 'cannot mark dispatching (not in
+        reserved state)' and failed the whole task (observed live on a
+        merge retry, 2026-11-22). The reservation state machine still
+        guards double dispatch across DIFFERENT reservations."""
         if self._service is not None and self.reservation is not None:
+            if self.dispatched:
+                return
             await self._service.mark_dispatching(self.reservation.reservation_id)
         self.dispatched = True
 

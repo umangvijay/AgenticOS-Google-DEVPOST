@@ -349,14 +349,8 @@ def _compare_feeds_tasks(text: str) -> Optional[WorkflowDefinition]:
         TaskDefinition(task_id="feed-b", agent="feed-specialist-b",
                        input_data={"goal": f"Read the job feed at {url_b} and return its records verbatim as JSON."},
                        timeout_seconds=240),
-        TaskDefinition(task_id="merge-1", agent="OrchestratorAgent",
-                       dependencies=["feed-a", "feed-b"],
-                       input_data={"goal": (
-                           "Merge the two specialist results below into ONE deduplicated shortlist. "
-                           "Records with the same id appear once. For each entry state its source "
-                           "(feed A, feed B, or both). Do not invent entries.\n\n"
-                           "SPECIALIST A RESULT:\n{{tasks.feed-a.output}}\n\n"
-                           "SPECIALIST B RESULT:\n{{tasks.feed-b.output}}")},
+        TaskDefinition(task_id="merge-1", agent="core.dedupe",
+                       dependencies=["feed-a", "feed-b"], input_data={},
                        timeout_seconds=300),
     ])
 

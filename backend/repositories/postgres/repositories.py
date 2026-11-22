@@ -2323,9 +2323,11 @@ class PostgresScheduleEngineRepository(_Base):
 
     async def update_schedule(self, schedule_id: str,
                               updates: Dict[str, Any]) -> None:
+        # pg_schedule_full has no updated_at column — the sqlite-parity
+        # UPDATE crashed the ticker's next-occurrence advance every pass.
         await self.db.execute(
-            "UPDATE pg_schedule_full SET payload = payload || $2::jsonb, "
-            "updated_at = COALESCE(updated_at, now()) WHERE id=$1",
+            "UPDATE pg_schedule_full SET payload = payload || $2::jsonb "
+            "WHERE id=$1",
             schedule_id, _json(updates))
 
     async def delete_schedule(self, schedule_id: str) -> bool:
@@ -2358,7 +2360,12 @@ class PostgresScheduleEngineRepository(_Base):
                         "user_id", "goal", "name", "status", "next_run_at",
                         "next_run_local", "is_enabled", "schedule_type",
                         "created_at", "updated_at"):
-                out.setdefault(key, out["payload"].get(key))
+                value = out["payload"].get(key)
+                # The payload value is canonical: the columns may be NULL
+                # (the ticker's shaped row needs next_run_at, and a NULL
+                # column must not shadow it — setdefault keeps None).
+                if value is not None and out.get(key) is None:
+                    out[key] = value
         return out
 
 

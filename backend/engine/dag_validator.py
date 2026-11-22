@@ -228,7 +228,7 @@ def validate_inputs_and_references(definition: WorkflowDefinition) -> None:
         "core.connector_call": ("operation",),
         "core.set": ("fields",), "core.if": ("condition",),
     }
-    supported = {*required, "core.chat", "core.merge", "core.loop"}
+    supported = {*required, "core.chat", "core.merge", "core.dedupe", "core.loop"}
 
     def ancestors(task):
         result = set(task.dependencies)

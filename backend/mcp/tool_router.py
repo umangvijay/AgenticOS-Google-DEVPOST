@@ -526,6 +526,36 @@ class ToolRouter:
                     execute_fn=execute_fn,
                     retry_safe=False,
                 )
+                if result.blocked and "uncertain" in (result.reason or "").lower():
+                    # §6.1: reconcile against the EFFECT record — a browser
+                    # action that recorded NO external effects touched
+                    # nothing at the destination, so the outcome is KNOWN
+                    # (failed), the ledger must NOT park as uncertain, and
+                    # the retry may proceed (this blocked every retry of
+                    # the browser journey, observed live).
+                    try:
+                        from backend.repositories.effect_repository import (
+                            get_effect_repo)
+                        _fx = get_effect_repo()
+                        _had_effects = False
+                        if _fx is not None:
+                            effects = await _fx.effects_for_run(workflow_id)
+                            _had_effects = bool(effects)
+                        if not _had_effects:
+                            await self.idempotency_guard.repo.reconcile_uncertain(
+                                execution_key, "failed")
+                            result = await self.idempotency_guard.execute_once(
+                                workflow_id=workflow_id,
+                                task_id=task_id,
+                                tool_name=agent_tool_name,
+                                arguments=arguments,
+                                execute_fn=execute_fn,
+                                retry_safe=False,
+                            )
+                    except ToolRouterError:
+                        raise
+                    except Exception:
+                        pass
                 if result.blocked:
                     raise ToolRouterError(f"Idempotency blocked execution: {result.reason}")
                 output = result.result

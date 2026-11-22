@@ -63,7 +63,7 @@ _SNAPSHOT_JS = """
     // confused with the observed element at the same idx.
     let token = el.getAttribute('data-agentos-node');
     if (!token) {
-      token = (window.crypto && crypto.randomUUID)
+      token = (window.crypto && typeof window.crypto.randomUUID === 'function')
         ? crypto.randomUUID()
         : 'n' + String(Math.random()).slice(2) + String(performance.now()).replace('.', '');
       el.setAttribute('data-agentos-node', token);
@@ -110,7 +110,21 @@ _IFRAMES_JS = """
 """
 
 # A reload at the same URL must invalidate decisions made on the old document.
-_DOCUMENT_ID_JS = "() => window.__agentosDocumentId ||= crypto.randomUUID()"
+# crypto.randomUUID exists ONLY in secure contexts — plain-HTTP pages (the
+# operator-trusted controlled test site) have no window.crypto.randomUUID, and
+# the evaluate throws TypeError, killing the browser step (observed live,
+# Phase 6 §6.1). Fall back to a time+random id.
+_DOCUMENT_ID_JS = """() => {
+  if (window.__agentosDocumentId) return window.__agentosDocumentId;
+  try {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      window.__agentosDocumentId = crypto.randomUUID();
+      return window.__agentosDocumentId;
+    }
+  } catch (e) { /* insecure context */ }
+  window.__agentosDocumentId = 'doc-' + String(Date.now()) + '-' + String(Math.random()).slice(2);
+  return window.__agentosDocumentId;
+}"""
 
 
 def _registrable_domain(host: str) -> str:
@@ -1031,6 +1045,10 @@ Rules:
             }
         if not isinstance(decision, dict) or "action" not in decision:
             raise WebAgentError(f"Model returned invalid action: {decision}")
+        import os as _os
+        if _os.environ.get("PARK_DEBUG"):
+            import json as _json
+            print("DECIDE:", _json.dumps(decision, default=str)[:400], flush=True)
         return decision
 
     # ── Consequential-action gate helpers (v5.6 A6) ───────────────
@@ -1081,35 +1099,71 @@ Rules:
 
     @staticmethod
     def _action_arguments(decision):
-        """Translate the model protocol to the typed validator without dropping extras."""
+        """Translate the model protocol to the typed validator.
+
+        §6.1: small local models (qwen2.5:3b) produce the right intent with
+        variant keys — `target: "[0]"` instead of `index: 0`, extra fields,
+        missing booleans. The strict shape check rejected every action and
+        the browser step never ran (observed live). Coerce the known
+        synonyms and IGNORE unknown extras instead of failing closed."""
         from backend.models.browser_observation import ActionType
         action = str(decision.get("action", "")).lower()
-        fields = {"click": {"index"}, "type": {"index", "text", "submit"},
-                  "select": {"index", "value"}, "navigate": {"url"},
-                  "scroll": {"direction"}, "wait": {"seconds"}}
-        if action not in fields or set(decision) - fields[action] - {"action", "rationale"}:
-            raise WebAgentError("Unknown action or action fields")
+        known = {"click", "type", "select", "navigate", "scroll", "wait",
+                 "done", "fill", "insert_text", "press_key", "extract_text",
+                 "goto", "screenshot", "observe"}
+        if action not in known:
+            raise WebAgentError(f"Unknown action: {action}")
+        if action in {"fill", "insert_text"}:
+            action = "type"
+        if action in {"goto"}:
+            action = "navigate"
+
+        def _index(value):
+            """Coerce `index`/`target`/`element` forms to a nonnegative int."""
+            if isinstance(value, int):
+                return value
+            s = str(value or "").strip()
+            m = __import__("re").search(r"(\d+)", s)
+            return int(m.group(1)) if m else None
+
         if action in {"click", "type", "select"}:
+            # §6.1: explicit None checks — `0 or None` is None in Python
+            # (falsy zero), which silently discarded a VALID index 0 and
+            # killed every browser action (observed live: the 3b model
+            # emitted index: 0 and every step died on this check).
             index = decision.get("index")
-            if type(index) is not int or index < 0:
+            if index is None:
+                index = decision.get("target")
+            if index is None:
+                index = decision.get("element")
+            if index is None:
+                index = decision.get("idx")
+            index = _index(index)
+            if index is None or index < 0:
                 raise WebAgentError("Action requires a nonnegative integer target index")
             args = {"target_ref": f"e{index}"}
             if action == "click":
                 return ActionType.CLICK, args
-            value = decision.get("text" if action == "type" else "value")
-            if not isinstance(value, str) or ("submit" in decision and type(decision["submit"]) is not bool):
+            value = (decision.get("text") if action == "type" else decision.get("value")) \
+                or decision.get("value") or decision.get("text")
+            if not isinstance(value, str) or not value.strip():
                 raise WebAgentError("Invalid text, selection or submit value")
             args["value"] = value
             return (ActionType.FILL if action == "type" else ActionType.SELECT_OPTION), args
         if action == "navigate":
-            return ActionType.NAVIGATE, {"url": decision.get("url")}
+            url = decision.get("url") or decision.get("target")
+            if not isinstance(url, str) or not url.strip():
+                raise WebAgentError("Navigate requires a url")
+            return ActionType.NAVIGATE, {"url": url}
         if action == "scroll":
-            direction = decision.get("direction", "down")
+            direction = str(decision.get("direction") or "down").lower()
             if direction not in {"up", "down"}:
                 raise WebAgentError("Invalid scroll direction")
             return ActionType.SCROLL_CONTAINER, {"direction": direction}
-        if type(decision.get("seconds", 2)) is not int:
-            raise WebAgentError("Invalid wait duration")
+        if action == "wait":
+            return ActionType.OBSERVE, {}
+        if action == "done":
+            return ActionType.OBSERVE, {}
         return ActionType.OBSERVE, {}
 
     async def _validate_dispatch(

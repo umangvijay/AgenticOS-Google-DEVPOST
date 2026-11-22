@@ -2347,6 +2347,18 @@ class PostgresScheduleEngineRepository(_Base):
     def _shape(row):
         out = dict(row)
         out["payload"] = _parse_json(out.get("payload"))
+        # SQLite-parity aliases: the worker's cron ticker and run-now read
+        # schedule_id / cron_expression / next_run_at off the shaped dict —
+        # the pg row keys them id/cron/payload. Without these the ticker
+        # crashed every tick with KeyError('schedule_id') once a schedule
+        # was due (observed live 2026-11-22).
+        out.setdefault("schedule_id", out.get("id"))
+        if isinstance(out.get("payload"), dict):
+            for key in ("cron_expression", "timezone", "missed_run_policy",
+                        "user_id", "goal", "name", "status", "next_run_at",
+                        "next_run_local", "is_enabled", "schedule_type",
+                        "created_at", "updated_at"):
+                out.setdefault(key, out["payload"].get(key))
         return out
 
 

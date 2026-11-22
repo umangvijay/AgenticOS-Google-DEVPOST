@@ -59,11 +59,15 @@ services:
       dockerfile: Dockerfile.api
     environment:
       <<: *backend-env
+      # §32.20: the API must NOT run an in-process worker. The engine reads
+      # RUN_WORKER (default 1 in development) — WORKER_ONLY alone was the
+      # wrong variable name, so the API silently ran a second worker on
+      # stale code and executed tasks itself (observed 2026-11-22).
       WORKER_ONLY: "0"
       # §32.20: the API must NOT run an in-process worker (the development
-      # default is RUN_WORKER=1). An in-process worker would claim managed
-      # builds without engine authority — builds belong to the separate
-      # socket-bearing worker service ("Direct task runner attached").
+      # default is RUN_WORKER=1). The engine reads RUN_WORKER — WORKER_ONLY
+      # alone was the wrong variable name, so the API silently ran a second
+      # worker on stale code and executed tasks itself (observed 2026-11-22).
       RUN_WORKER: "0"
       # The image defaults to :8080 (Cloud Run); the local profile binds :8000.
       PORT: "8000"

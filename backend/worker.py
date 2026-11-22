@@ -705,8 +705,17 @@ async def start_worker(message_bus: MessageBus, workflow_engine: WorkflowEngine,
                     now = datetime.now(timezone.utc)
                     due = await maybe_await(schedule_repo.list_due_schedules(now.isoformat()))
                     for schedule in due:
+                        # Storage-shape aliases: postgres rows key the row
+                        # id as `id` and may hand back a datetime for
+                        # next_run_at — normalize before use.
+                        _sid = schedule.get("schedule_id") or schedule.get("id")
+                        _nra = schedule.get("next_run_at")
+                        if hasattr(_nra, "isoformat"):
+                            _nra = _nra.isoformat()
+                        if not _sid or not _nra:
+                            continue
                         trigger = SchedulerTriggerEvent(
-                            schedule_id=schedule["schedule_id"], scheduled_time=datetime.fromisoformat(schedule["next_run_at"].replace("Z", "+00:00"))
+                            schedule_id=_sid, scheduled_time=datetime.fromisoformat(str(_nra).replace("Z", "+00:00"))
                         )
                         # Missed-run alert: the window is far in the past, i.e.
                         # the worker was unavailable when it was due.
@@ -719,7 +728,7 @@ async def start_worker(message_bus: MessageBus, workflow_engine: WorkflowEngine,
                                     title="Schedule caught up",
                                     body=f"'{schedule.get('name')}' missed its {trigger.scheduled_time:%H:%M} UTC window "
                                          f"({int(missed_by // 60)} min late). Running it once now; later missed windows are skipped.",
-                                    metadata={"schedule_id": schedule["schedule_id"], "missed_by_seconds": int(missed_by)},
+                                    metadata={"schedule_id": _sid, "missed_by_seconds": int(missed_by)},
                                 )
                         except Exception:
                             logger.debug("Missed-run notification failed", exc_info=True)
@@ -751,7 +760,7 @@ async def start_worker(message_bus: MessageBus, workflow_engine: WorkflowEngine,
                         except Exception:
                             next_run = next_local = None
                         await maybe_await(schedule_repo.update_schedule(
-                            schedule["schedule_id"],
+                            _sid,
                             {"next_run_at": next_run,
                              "next_run_local": next_local},
                         ))

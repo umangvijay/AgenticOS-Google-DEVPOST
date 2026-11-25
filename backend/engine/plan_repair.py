@@ -60,7 +60,10 @@ def plan_version_hash(tasks) -> str:
             "task_id": t.task_id,
             "agent": t.agent,
             "tool": t.tool,
-            "input_data": t.input_data,
+            # An approval is bound and verified by the action boundary at
+            # resume. All executable arguments remain part of the accepted plan.
+            "input_data": {key: value for key, value in t.input_data.items()
+                           if key != "_approved_request_id"},
             "dependencies": list(t.dependencies or []),
             "timeout_seconds": t.timeout_seconds,
             "max_retries": t.max_retries,

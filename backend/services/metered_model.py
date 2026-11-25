@@ -17,6 +17,7 @@ Distinctions tracked:
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Any, Optional
 
 logger = logging.getLogger("metered_model")
@@ -58,6 +59,9 @@ class _MeteredModel:
         self._user_id = user_id
         self._run_id = run_id
         self._task_id = task_id
+        # Wrappers are rebuilt on approval resume and model fallback. Each
+        # actual provider invocation needs a distinct accounting identity.
+        self._invocation_group = uuid.uuid4().hex
         self.invocations = 0
         self._provider = (provider
                           or getattr(inner, "_provider", None)
@@ -142,7 +146,7 @@ class _MeteredModel:
         whole lifecycle and is closed before returning."""
         from backend.services.budget_service import BudgetService
         self.invocations += 1
-        call_id = f"inv:{self._run_id}:{self._task_id}:{self.invocations}"
+        call_id = f"inv:{self._invocation_group}:{self.invocations}"
         prompt_text = ""
         for a in args:
             if isinstance(a, str):
@@ -302,8 +306,7 @@ class _MeteredModel:
                 prompt_text += a
         service = get_budget_service()
         self.invocations += 1
-        call_id = (f"inv:{self._run_id}:{self._task_id}:"
-                   f"{self.invocations}")
+        call_id = f"inv:{self._invocation_group}:{self.invocations}"
         async with service.metered_call(
             user_id=self._user_id,
             estimated_input_units=estimate_units_from_text(prompt_text),

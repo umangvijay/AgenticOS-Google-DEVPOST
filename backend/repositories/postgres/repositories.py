@@ -17,11 +17,11 @@ import hashlib
 import json
 import time
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, fields
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.models.effect import EffectReceipt
+from backend.models.effect import Effect, EffectReceipt, EffectState, EffectTransitionError, effect_transition_valid
 from backend.repositories.postgres.database import PostgresDatabaseManager
 from backend.repositories.postgres.browser_contract import PostgresBrowserContract
 
@@ -901,125 +901,74 @@ class PostgresApprovalRepository(_Base):
 # ═══════════════════════════════════════════════════════════════════════
 
 class PostgresEffectRepository(_Base):
-    async def prepare_effect(self, effect) -> Tuple[Dict[str, Any], bool]:
-        """Digest-anchored prepare: one ACTIVE effect per
-        (owner, operation, digest). Concurrent prepares serialize on the
-        unique partial index; the loser returns the winner's identity.
-        §6.1: accept Effect model objects AND dicts — the callers pass
-        both shapes (the sqlite repo handles models natively; the pg repo
-        crashed with AttributeError on a model, blocking every POST write
-        through a forged connector)."""
-        if hasattr(effect, "model_dump"):
-            effect = effect.model_dump(mode="json")
-        elif hasattr(effect, "__dict__"):
-            effect = vars(effect).copy()
-        elif not isinstance(effect, dict):
-            effect = {"effect_id": str(effect)}
-        effect_id = effect.get("effect_id") or f"fx_{uuid.uuid4().hex[:24]}"
+    @staticmethod
+    def _effect(row):
+        data = dict(row)
+        data["canonical_arguments"] = _parse_json(data["canonical_arguments"])
+        data["created_at"] = _ts_to_epoch(data["created_at"])
+        data["updated_at"] = _ts_to_epoch(data["updated_at"])
+        data["state"] = EffectState(data["state"])
+        return Effect(**{f.name: data[f.name] for f in fields(Effect) if f.name in data})
+
+    async def prepare_effect(self, effect) -> Tuple[Effect, bool]:
+        data = effect if isinstance(effect, dict) else asdict(effect)
+        identifier = data.get("effect_id") or f"fx_{uuid.uuid4().hex[:24]}"
+        identity = (data.get("owner_user_id", ""), data.get("operation_name", ""),
+                    data.get("request_digest", ""))
         async with self.db.pool.acquire() as conn:
             async with conn.transaction():
-                existing = await conn.fetchrow(
-                    "SELECT * FROM pg_effects WHERE owner_user_id=$1 "
-                    "AND operation_name=$2 AND request_digest=$3 "
-                    "AND state <> 'CANCELLED' FOR UPDATE",
-                    effect.get("owner_user_id", ""),
-                    effect.get("operation_name", ""),
-                    effect.get("request_digest", ""))
-                if existing is not None:
-                    from backend.models.effect import Effect as _EM, EffectState as _ES
-                    _st = existing.get("state") or "PREPARED"
-                    try:
-                        _st = _ES(_st)
-                    except ValueError:
-                        _st = _ES.PREPARED
-                    return _EM(
-                        effect_id=existing.get("effect_id", ""),
-                        operation_name=existing.get("operation_name", ""),
-                        owner_user_id=existing.get("owner_user_id", ""),
-                        run_id=existing.get("run_id"), task_id=existing.get("task_id"),
-                        state=_st, request_digest=existing.get("request_digest", ""),
-                    ), False
-                await conn.execute(
-                    """INSERT INTO pg_effects (effect_id, operation_name,
-                         owner_user_id, run_id, task_id, target,
-                         canonical_arguments, request_digest,
-                         external_account_id, credential_reference,
-                         approval_reference)
-                       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11)""",
-                    effect_id, effect.get("operation_name", ""),
-                    effect.get("owner_user_id", ""), effect.get("run_id"),
-                    effect.get("task_id"), effect.get("target", ""),
-                    _json(effect.get("canonical_arguments", {})),
-                    effect.get("request_digest", ""),
-                    effect.get("external_account_id"),
-                    effect.get("credential_reference"),
-                    effect.get("approval_reference"))
-        from backend.models.effect import Effect as _EM, EffectState as _ES
-        return _EM(
-            effect_id=effect_id, operation_name=effect.get("operation_name", ""),
-            owner_user_id=effect.get("owner_user_id", ""),
-            run_id=effect.get("run_id"), task_id=effect.get("task_id"),
-            state=_ES.PREPARED, request_digest=effect.get("request_digest", ""),
-            external_account_id=effect.get("external_account_id"),
-            credential_reference=effect.get("credential_reference"),
-            approval_reference=effect.get("approval_reference"),
-        ), True
+                while True:
+                    row = await conn.fetchrow(
+                        """INSERT INTO pg_effects (owner_user_id, operation_name, request_digest,
+                             effect_id, run_id, task_id, target, canonical_arguments,
+                             external_account_id, credential_reference, approval_reference,
+                             organization_id, command_id, operation_instance_id, connector_id,
+                             connector_revision, provider_idempotency_key, compensates_effect_id)
+                           VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
+                           ON CONFLICT (owner_user_id,operation_name,request_digest)
+                               WHERE state <> 'CANCELLED_BEFORE_DISPATCH'
+                               DO NOTHING RETURNING *""",
+                        *identity, identifier, data.get("run_id"), data.get("task_id"),
+                        data.get("target", ""), _json(data.get("canonical_arguments", {})),
+                        data.get("external_account_id"), data.get("credential_reference"),
+                        data.get("approval_reference"), data.get("organization_id"),
+                        data.get("command_id"), data.get("operation_instance_id"),
+                        data.get("connector_id"), data.get("connector_revision"),
+                        data.get("provider_idempotency_key"), data.get("compensates_effect_id"))
+                    if row is not None:
+                        return self._effect(row), True
+                    existing = await conn.fetchrow(
+                        """SELECT * FROM pg_effects WHERE owner_user_id=$1 AND operation_name=$2
+                           AND request_digest=$3 AND state <> 'CANCELLED_BEFORE_DISPATCH'
+                           FOR UPDATE""", *identity)
+                    if existing is not None:
+                        return self._effect(existing), False
+                    # The winning prepare was cancelled between INSERT and SELECT.
 
-    async def _get_effect_model(self, effect_id: str):
-        """§6.1: the caller (effect_service.dispatch_effect) uses ATTRIBUTE
-        access (effect.effect_id, effect.state) on the returned object —
-        the pg store must return an Effect model, not a raw dict."""
-        from backend.models.effect import Effect as EffectModel, EffectState
-        row = await self.db.fetch_one(
-            "SELECT * FROM pg_effects WHERE effect_id=$1", effect_id)
-        if row is None:
-            return None
-        r = dict(row)
-        state = r.get("state") or "PREPARED"
-        try:
-            state = EffectState(state)
-        except ValueError:
-            state = EffectState.PREPARED
-        return EffectModel(
-            effect_id=r.get("effect_id", ""),
-            operation_name=r.get("operation_name", ""),
-            owner_user_id=r.get("owner_user_id", ""),
-            run_id=r.get("run_id"),
-            task_id=r.get("task_id"),
-            state=state,
-            request_digest=r.get("request_digest", ""),
-            external_account_id=r.get("external_account_id"),
-            credential_reference=r.get("credential_reference"),
-            approval_reference=r.get("approval_reference"),
-            created_at=int(r.get("created_at", 0)) if r.get("created_at") else 0,
-        )
+    async def get_effect(self, effect_id: str) -> Optional[Effect]:
+        row = await self.db.fetch_one("SELECT * FROM pg_effects WHERE effect_id=$1", effect_id)
+        return self._effect(row) if row else None
 
-    async def get_effect(self, effect_id: str) -> Optional[Dict[str, Any]]:
-        row = await self.db.fetch_one(
-            "SELECT * FROM pg_effects WHERE effect_id=$1", effect_id)
-        return self._shape(row) if row else None
-
-    async def transition(self, effect_id: str, target: str, *,
+    async def transition(self, effect_id: str, target: EffectState, *,
                          expected_version: Optional[int] = None,
-                         actor: str = "system", reason: str = "") -> Dict[str, Any]:
+                         actor: str = "system", reason: str = "") -> Effect:
+        target = EffectState(target)
         async with self.db.pool.acquire() as conn:
             async with conn.transaction():
-                if expected_version is not None:
-                    row = await conn.fetchrow(
-                        "UPDATE pg_effects SET state=$2, "
-                        "state_version=state_version+1, updated_at=now() "
-                        "WHERE effect_id=$1 AND state_version=$3 "
-                        "RETURNING *", effect_id, target, expected_version)
-                else:
-                    row = await conn.fetchrow(
-                        "UPDATE pg_effects SET state=$2, "
-                        "state_version=state_version+1, updated_at=now() "
-                        "WHERE effect_id=$1 RETURNING *", effect_id, target)
+                row = await conn.fetchrow("SELECT state, state_version FROM pg_effects "
+                                          "WHERE effect_id=$1 FOR UPDATE", effect_id)
                 if row is None:
-                    raise ValueError(
-                        f"effect {effect_id}: stale version or missing "
-                        f"(expected {expected_version})")
-                return self._shape(dict(row))
+                    raise EffectTransitionError("Effect not found", EffectState.PREPARED, 0)
+                current, version = EffectState(row["state"]), row["state_version"]
+                if expected_version is not None and expected_version != version:
+                    raise EffectTransitionError("Effect version conflict", current, version)
+                if not effect_transition_valid(current, target):
+                    raise EffectTransitionError(
+                        f"Invalid effect transition {current.value} → {target.value}", current, version)
+                updated = await conn.fetchrow(
+                    "UPDATE pg_effects SET state=$2, state_version=state_version+1, updated_at=now() "
+                    "WHERE effect_id=$1 RETURNING *", effect_id, target.value)
+                return self._effect(updated)
 
     async def record_receipt(self, effect_id, attempt_id=None,
                              evidence=None, response_digest: str = "",
@@ -1064,18 +1013,18 @@ class PostgresEffectRepository(_Base):
             result.append(entry)
         return result
 
-    async def unresolved_effects(self, limit: int = 50) -> List[Dict[str, Any]]:
+    async def unresolved_effects(self, limit: int = 50) -> List[Effect]:
         rows = await self.db.fetch_all(
             "SELECT * FROM pg_effects WHERE state IN ('DISPATCHING', "
             "'OUTCOME_UNKNOWN','PROVIDER_PENDING') ORDER BY updated_at "
             "LIMIT $1", limit)
-        return [self._shape(r) for r in rows]
+        return [self._effect(r) for r in rows]
 
-    async def effects_for_run(self, run_id: str) -> List[Dict[str, Any]]:
+    async def effects_for_run(self, run_id: str) -> List[Effect]:
         rows = await self.db.fetch_all(
             "SELECT * FROM pg_effects WHERE run_id=$1 ORDER BY created_at",
             run_id)
-        return [self._shape(r) for r in rows]
+        return [self._effect(r) for r in rows]
 
     @staticmethod
     def _shape(row: Dict[str, Any]) -> Dict[str, Any]:

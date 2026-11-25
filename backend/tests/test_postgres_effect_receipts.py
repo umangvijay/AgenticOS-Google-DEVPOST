@@ -41,3 +41,41 @@ async def test_receipt_round_trip_after_reconnect():
         assert legacy["response_digest"] == "digest2"
     finally:
         await reader.close(drop_schema=True)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_prepare_and_cancelled_dispatch_survive_reconnect():
+    import asyncio
+    from backend.models.effect import EffectState, EffectTransitionError
+
+    if not _server_reachable():
+        pytest.skip("PostgreSQL integration profile required")
+    writer = PostgresDatabaseManager(PG_DSN, schema="dispatch_" + uuid.uuid4().hex)
+    await writer.initialize()
+    try:
+        repo = PostgresEffectRepository(writer)
+        def request(i):
+            return Effect(f"fx{i}", "updateTracker", owner_user_id="alice", run_id="run",
+                          request_digest="same", connector_revision="v1", operation_instance_id="op",
+                          organization_id="org", command_id="cmd", provider_idempotency_key="key",
+                          canonical_arguments={"row": 1})
+        prepared = await asyncio.gather(*(repo.prepare_effect(request(i)) for i in range(8)))
+        assert sum(created for _, created in prepared) == 1
+        identifiers = {effect.effect_id for effect, _ in prepared}
+        assert len(identifiers) == 1
+        identifier = identifiers.pop()
+        await repo.transition(identifier, EffectState.CANCELLED_BEFORE_DISPATCH, expected_version=1)
+        with pytest.raises(EffectTransitionError) as error:
+            await repo.transition(identifier, EffectState.DISPATCHING)
+        assert error.value.current_state == EffectState.CANCELLED_BEFORE_DISPATCH
+        current = await repo.get_effect(identifier)
+        assert current.terminal and current.state_version == 2 and current.created_at > 0
+        assert current.provider_idempotency_key == "key" and current.command_id == "cmd"
+        assert current.canonical_arguments == {"row": 1}
+        new, created = await repo.prepare_effect(request(9))
+        assert created and new.effect_id != identifier
+        await repo.transition(new.effect_id, EffectState.DISPATCHING, expected_version=1)
+        assert [e.effect_id for e in await repo.unresolved_effects()] == [new.effect_id]
+        assert {e.effect_id for e in await repo.effects_for_run("run")} == {new.effect_id, identifier}
+    finally:
+        await writer.close(drop_schema=True)

@@ -165,3 +165,13 @@ def test_schedules_router_validates_timezone_and_recomputes_wall_clock():
     src = inspect.getsource(schedules_router)
     assert "validate_timezone" in src
     assert "next_run_at(" in src
+
+
+def test_approval_resume_preserves_plan_version_and_binds_target():
+    from backend.engine.plan_repair import plan_version_hash
+    task = _T("read", input_data={"url": "https://example.test/first"})
+    version = plan_version_hash([task])
+    task.input_data["_approved_request_id"] = "approval-for-read"
+    assert plan_version_hash([task]) == version
+    task.input_data["url"] = "https://example.test/second"
+    assert plan_version_hash([task]) != version

@@ -234,6 +234,7 @@ def get_orchestrator_agent(tool_router=None, catalog_json: str = "[]", memory_re
                 "workflow_id": (execution_context or {}).get("workflow_id") or "unknown",
                 "run_id": (execution_context or {}).get("run_id") or "unknown",
                 "task_id": (execution_context or {}).get("task_id") or "unknown",
+                "approved_request": (execution_context or {}).get("approved_request"),
                 "autonomy_level": (execution_context or {}).get("autonomy_level"),
                 "session_id": f"browser:{(execution_context or {}).get('run_id') or 'adhoc'}:{(execution_context or {}).get('task_id') or 'adhoc'}",
             }

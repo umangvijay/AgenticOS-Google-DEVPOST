@@ -292,8 +292,13 @@ async def dispatch_effect(
         await effect_repo.transition(effect.effect_id, EffectState.DISPATCHING,
                                      actor="effect_service",
                                      reason="dispatch intent committed (§5.5 step 9)")
-    except EffectTransitionError:
-        pass   # raced to a terminal state (cancellation): do not dispatch
+    except EffectTransitionError as exc:
+        # The dispatch intent did not commit. Never send on this attempt.
+        outcome = _state_to_outcome(exc.current_state)
+        return EffectDispatchResult(
+            outcome=outcome, effect_id=effect.effect_id, retry_disposition="none",
+            reconciliation_required=outcome == EffectOutcome.OUTCOME_UNKNOWN,
+            safe_user_message=f"Dispatch stopped. Recorded action state: {exc.current_state.value}.")
 
     try:
         result = await dispatch(effect, attempt_id)
@@ -347,6 +352,7 @@ async def dispatch_effect(
 
 def _state_to_outcome(state: EffectState) -> EffectOutcome:
     return {
+        EffectState.CANCELLED_BEFORE_DISPATCH: EffectOutcome.REJECTED_BEFORE_DISPATCH,
         EffectState.CONFIRMED_APPLIED: EffectOutcome.CONFIRMED_APPLIED,
         EffectState.CONFIRMED_NOT_APPLIED: EffectOutcome.CONFIRMED_NOT_APPLIED,
         EffectState.PARTIALLY_APPLIED: EffectOutcome.PARTIALLY_APPLIED,

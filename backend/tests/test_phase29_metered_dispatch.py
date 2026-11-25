@@ -185,3 +185,16 @@ async def test_conflicting_settlement_cannot_double_count(usage_db, tmp_path):
     rows_after = _reservation_rows(tmp_path / "usage.db", "u6")
     assert rows_after == rows_before, \
         "a conflicting settlement must not double-count"
+
+
+@pytest.mark.asyncio
+async def test_rebuilt_model_on_approval_resume_has_a_new_reservation(usage_db):
+    recorder = _Recorder()
+    for _ in range(2):
+        wrapped = wrap_model_with_metering(recorder.make_inner(), user_id="u",
+                                           run_id="r", task_id="same-task")
+        events = [event async for event in wrapped.generate_content_async("search")]
+        assert len(events) == 1
+    rows = await usage_db.db.fetch_all("SELECT call_id,state FROM budget_reservations WHERE task_id='same-task'")
+    assert len(set(row["call_id"] for row in rows)) == 2
+    assert all(row["state"] == "settled" for row in rows)

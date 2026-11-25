@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 from backend.services import gemini_client
+from backend.services.approvals_engine import ApprovalRequiredException
 from backend.services.auth_challenges import ChallengePause, challenge_user_message, classify_auth_challenge
 from backend.services.browser_sessions import BrowserSession, close_session, get_session, put_session
 
@@ -382,7 +383,7 @@ class WebAgent:
                 secrets = existing.secrets or secrets
                 goal = existing.goal or goal
                 max_steps = existing.max_steps or max_steps
-                history.append("Resumed after human completed the security challenge")
+                history.append("Resumed the browser session after human input")
             elif handback_managed is not None:
                 # §5.1: the user returned control — re-attach to THEIR live
                 # session (same session id, same page) and navigate to the
@@ -466,6 +467,7 @@ class WebAgent:
             last_effective = None
             ineffective_repeats = 0
 
+            pending_decision = existing.extra.pop("pending_decision", None) if existing else None
             for step_num in range(start_step, max_steps + 1):
                 async with browser_service.agent_observation(managed_session.session_id) as managed:
                     snapshot = await self._snapshot(page)
@@ -509,7 +511,11 @@ class WebAgent:
                         challenge_user_message(challenge, snapshot["url"]),
                     )
 
-                decision = await self._decide(goal, snapshot, history, secrets, step_num, max_steps)
+                if pending_decision is None:
+                    decision = await self._decide(goal, snapshot, history, secrets, step_num, max_steps)
+                else:
+                    # Re-observe and revalidate the exact action that requested approval.
+                    decision, pending_decision = pending_decision, None
                 try:
                     decision = self._normalize_action(decision)
                 except WebAgentError as exc:
@@ -670,22 +676,40 @@ class WebAgent:
                         target_identity=str(decision.get("index", "")),
                         material_payload={
                             "url": snapshot["url"],
-                            "action": action,
-                            "text": str(decision.get("text", ""))[:200],
-                            "value": str(decision.get("value", ""))[:200] if decision.get("value") else None,
+                            "document": snapshot.get("document_id"),
+                            "controller_epoch": snapshot.get("controller_epoch"),
+                            "target": next((el for el in snapshot["elements"]
+                                            if el.get("idx") == decision.get("index")), None),
+                            "action": action, "submit": decision.get("submit"),
+                            "text": decision.get("text", ""),
+                            "value": decision.get("value"),
                         })
                     effect = self._describe_effect(decision, snapshot)
-                    require_approval_for_action(
-                        context=approval_ctx,
-                        user_id=approval_ctx.get("user_id", "system"),
-                        tool_name="browser.action",
-                        arguments={
-                            "url": snapshot["url"], "effect": effect,
-                            "material_digest": intent.material_digest(),
-                            "action_kind": intent.action_kind.value,
-                        },
-                        risk_level=RiskLevel.HIGH,
-                    )
+                    try:
+                        require_approval_for_action(
+                            context=approval_ctx,
+                            user_id=approval_ctx.get("user_id", "system"),
+                            tool_name="browser.action",
+                            arguments={
+                                "url": snapshot["url"], "effect": effect,
+                                "material_digest": intent.material_digest(),
+                                "action_kind": intent.action_kind.value,
+                            },
+                            risk_level=RiskLevel.HIGH,
+                        )
+                    except ApprovalRequiredException:
+                        if run_id and task_id:
+                            put_session(run_id, task_id, BrowserSession(
+                                playwright=pw, browser=browser, context=context, page=page,
+                                allowed_domains=allowed_domains, secrets=secrets, goal=goal,
+                                history=history, steps=steps, step_num=step_num - 1, max_steps=max_steps,
+                                challenge_type="action_approval", url=snapshot["url"],
+                                extra={"durable_session_id": durable_session.session_id,
+                                       "owner_epoch": durable_session.owner_epoch,
+                                       "pending_decision": decision}))
+                            paused = True
+                        raise
+                    approval_ctx = {**approval_ctx, "approved_request": None}
                     # §8.14: record the browser effect BEFORE dispatch.
                     if durable_session:
                         # §13.4 acceptance: a consequential action whose

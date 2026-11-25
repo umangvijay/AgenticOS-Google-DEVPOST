@@ -510,7 +510,14 @@ class WebAgent:
                     )
 
                 decision = await self._decide(goal, snapshot, history, secrets, step_num, max_steps)
-                action = str(decision.get("action", "")).lower()
+                try:
+                    decision = self._normalize_action(decision)
+                except WebAgentError as exc:
+                    steps.append({"step": step_num, "url": snapshot["url"], "action": "invalid action",
+                                  "executed": False, "error": str(exc)})
+                    history.append(f"Step {step_num}: action refused — {exc}")
+                    continue
+                action = decision["action"]
 
                 # Phase 9 §9.4/§9.6: build the semantic observation from the
                 # snapshot and resolve the target using the Phase 9 resolver.
@@ -607,11 +614,7 @@ class WebAgent:
                     await emit_progress(f"Browser step {step_num}: {safe_desc}")
 
                 # §9.6: validate the proposed action arguments before dispatch.
-                try:
-                    proposed_type, proposed_args = self._action_arguments(decision)
-                except WebAgentError as exc:
-                    steps[-1]["error"] = str(exc)
-                    continue
+                proposed_type, proposed_args = self._typed_arguments(decision)
                 args_ok, arg_errors = validate_action_arguments(proposed_type, proposed_args)
                 if not args_ok:
                     logger.warning("Action proposal has invalid arguments: %s", arg_errors)
@@ -1103,93 +1106,80 @@ Rules:
 
     @staticmethod
     def _action_arguments(decision):
-        """Translate the model protocol to the typed validator.
+        return WebAgent._typed_arguments(WebAgent._normalize_action(decision))
 
-        §6.1: small local models (qwen2.5:3b) produce the right intent with
-        variant keys — `target: "[0]"` instead of `index: 0`, extra fields,
-        missing booleans. The strict shape check rejected every action and
-        the browser step never ran (observed live). Coerce the known
-        synonyms and IGNORE unknown extras instead of failing closed."""
-        from backend.models.browser_observation import ActionType
+    @staticmethod
+    def _normalize_action(decision):
+        """Resolve model aliases once, before validation, approval and execution."""
         action = str(decision.get("action", "")).lower()
-        known = {"click", "type", "select", "navigate", "scroll", "wait",
-                 "done", "fill", "insert_text", "press_key", "extract_text",
-                 "goto", "screenshot", "observe"}
-        if action not in known:
+        action = {"fill": "type", "insert_text": "type", "goto": "navigate"}.get(action, action)
+        supported = {"click", "type", "select", "navigate", "scroll", "wait", "done"}
+        if action not in supported:
             raise WebAgentError(f"Unknown action: {action}")
-        if action in {"fill", "insert_text"}:
-            action = "type"
-        if action in {"goto"}:
-            action = "navigate"
+        if {"selector", "script", "css", "xpath", "js"}.intersection(decision):
+            raise WebAgentError("Browser actions must use the observed controls")
 
-        def _index(value):
-            """Coerce `index`/`target`/`element` forms to a nonnegative int."""
-            if isinstance(value, int):
-                return value
-            s = str(value or "").strip()
-            m = __import__("re").search(r"(\d+)", s)
-            return int(m.group(1)) if m else None
-
+        normalized = {**decision, "action": action}
         if action in {"click", "type", "select"}:
-            # §6.1: explicit None checks — `0 or None` is None in Python
-            # (falsy zero), which silently discarded a VALID index 0 and
-            # killed every browser action (observed live: the 3b model
-            # emitted index: 0 and every step died on this check).
-            index = decision.get("index")
-            if index is None:
-                index = decision.get("target")
-            if index is None:
-                index = decision.get("element")
-            if index is None:
-                index = decision.get("idx")
-            # §7.1: reject boolean index values (True is isinstance(int)
-            # in Python; the model emitting `index: true` is a type
-            # confusion). Accept int and the "[0]" string alias; reject
-            # other types before _index can coerce.
-            if isinstance(index, bool):
-                raise WebAgentError("Action index must be a nonnegative integer")
-            if index is not None and not isinstance(index, (int, str)):
-                raise WebAgentError("Action index must be a nonnegative integer")
-            index = _index(index)
-            if index is None or index < 0:
-                raise WebAgentError("Action requires a nonnegative integer target index")
-            # §7.1: reject selector/script injection — the model protocol
-            # resolves targets through the OBSERVED element list only; a
-            # raw selector or script field bypasses the typed validator.
-            for _unsafe in ("selector", "script", "css", "xpath", "js"):
-                if _unsafe in decision:
-                    raise WebAgentError(f"Unsafe field '{_unsafe}' in the model action")
-            args = {"target_ref": f"e{index}"}
-            if action == "click":
-                return ActionType.CLICK, args
-            value = (decision.get("text") if action == "type" else decision.get("value")) \
-                or decision.get("value") or decision.get("text")
+            indexes = set()
+            for key in ("index", "target", "element", "idx"):
+                if key not in decision:
+                    continue
+                value = decision[key]
+                if isinstance(value, str):
+                    match = re.fullmatch(r"(?:([0-9]+)|\[([0-9]+)\])", value.strip())
+                    if match:
+                        try:
+                            value = int(match[1] or match[2])
+                        except ValueError:
+                            raise WebAgentError("Invalid browser target index") from None
+                if type(value) is not int or value < 0:
+                    raise WebAgentError("Action requires a nonnegative integer target index")
+                indexes.add(value)
+            if len(indexes) != 1:
+                raise WebAgentError("Action requires one unambiguous target index")
+            normalized["index"] = indexes.pop()
+        if action in {"type", "select"}:
+            key, alias = ("text", "value") if action == "type" else ("value", "text")
+            value = decision.get(key, decision.get(alias))
             if not isinstance(value, str) or not value.strip():
-                raise WebAgentError("Invalid text, selection or submit value")
-            # §7.1: submit must be a BOOLEAN when present — a string "false"
-            # is a type confusion that the consequential-action gate would
-            # treat as truthy. The submit flag travels on the DECISION (the
-            # consequential gate reads it directly); it does NOT go into
-            # the typed args (validate_action_arguments rejects unknown keys).
-            submit = decision.get("submit")
-            if submit is not None and not isinstance(submit, bool):
+                raise WebAgentError("Invalid text or selection")
+            if key in decision and alias in decision and decision[key] != decision[alias]:
+                raise WebAgentError("Conflicting browser action values")
+            if "submit" in decision and type(decision["submit"]) is not bool:
                 raise WebAgentError("submit must be a boolean")
-            args["value"] = value
-            return (ActionType.FILL if action == "type" else ActionType.SELECT_OPTION), args
+            normalized[key] = value
         if action == "navigate":
-            url = decision.get("url") or decision.get("target")
+            url = decision.get("url", decision.get("target"))
             if not isinstance(url, str) or not url.strip():
-                raise WebAgentError("Navigate requires a url")
-            return ActionType.NAVIGATE, {"url": url}
+                raise WebAgentError("Navigate requires a URL")
+            if "target" in decision and url != decision["target"]:
+                raise WebAgentError("Conflicting navigation targets")
+            normalized["url"] = url
         if action == "scroll":
-            direction = str(decision.get("direction") or "down").lower()
+            direction = str(decision.get("direction", "down")).lower()
             if direction not in {"up", "down"}:
                 raise WebAgentError("Invalid scroll direction")
-            return ActionType.SCROLL_CONTAINER, {"direction": direction}
-        if action == "wait":
-            return ActionType.OBSERVE, {}
-        if action == "done":
-            return ActionType.OBSERVE, {}
+            normalized["direction"] = direction
+        if action == "wait" and type(decision.get("seconds", 2)) is not int:
+            raise WebAgentError("Invalid wait duration")
+        return normalized
+
+    @staticmethod
+    def _typed_arguments(decision):
+        from backend.models.browser_observation import ActionType
+        action = decision["action"]
+        if action in {"click", "type", "select"}:
+            args = {"target_ref": f"e{decision['index']}"}
+            if action == "click":
+                return ActionType.CLICK, args
+            if action == "type":
+                return ActionType.FILL, {**args, "value": decision["text"]}
+            return ActionType.SELECT_OPTION, {**args, "value": decision["value"]}
+        if action == "navigate":
+            return ActionType.NAVIGATE, {"url": decision["url"]}
+        if action == "scroll":
+            return ActionType.SCROLL_CONTAINER, {"direction": decision["direction"]}
         return ActionType.OBSERVE, {}
 
     async def _validate_dispatch(

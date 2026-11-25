@@ -17,9 +17,11 @@ import hashlib
 import json
 import time
 import uuid
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from backend.models.effect import EffectReceipt
 from backend.repositories.postgres.database import PostgresDatabaseManager
 from backend.repositories.postgres.browser_contract import PostgresBrowserContract
 
@@ -1025,13 +1027,15 @@ class PostgresEffectRepository(_Base):
         """§6.1: accept EffectReceipt model objects AND positional args —
         the caller passes the model (the sqlite repo handles it natively;
         the pg repo crashed with a TypeError, blocking every POST write)."""
-        if hasattr(effect_id, "effect_id"):
-            # EffectReceipt model: extract the fields
-            receipt = effect_id
-            effect_id = receipt.effect_id
-            attempt_id = getattr(receipt, "effect_attempt_id", None) or attempt_id or ""
-            evidence = getattr(receipt, "evidence", None) or {}
-            provider = getattr(receipt, "provider", "") or provider
+        if isinstance(effect_id, EffectReceipt):
+            receipt = asdict(effect_id)
+            effect_id = receipt.pop("effect_id")
+            attempt_id = receipt.pop("effect_attempt_id")
+            provider = receipt.pop("provider")
+            response_digest = receipt.pop("response_digest") or ""
+            # The existing JSONB column can retain typed receipt evidence
+            # alongside receipts originally written by positional callers.
+            evidence = receipt
         if evidence is None:
             evidence = {}
         if not isinstance(evidence, dict):
@@ -1046,7 +1050,19 @@ class PostgresEffectRepository(_Base):
         rows = await self.db.fetch_all(
             "SELECT * FROM pg_effect_receipts WHERE effect_id=$1 "
             "ORDER BY id", effect_id)
-        return [self._shape(r) for r in rows]
+        result = []
+        for row in rows:
+            entry = self._shape(row)
+            evidence = _parse_json(entry.get("evidence"))
+            entry["evidence"] = evidence
+            if isinstance(evidence, dict) and "receipt_schema_version" in evidence:
+                for field in EffectReceipt.__dataclass_fields__:
+                    if field in evidence:
+                        entry.setdefault(field, evidence[field])
+                entry["observed_at"] = evidence.get("observed_at", entry["observed_at"])
+                entry["effect_attempt_id"] = entry["attempt_id"]
+            result.append(entry)
+        return result
 
     async def unresolved_effects(self, limit: int = 50) -> List[Dict[str, Any]]:
         rows = await self.db.fetch_all(

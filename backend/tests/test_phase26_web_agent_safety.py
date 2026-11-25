@@ -194,3 +194,29 @@ async def test_old_local_runtime_cannot_close_new_owner(runtime):
     durable = await repo.get_session("session")
     assert durable.cleanup_state is CleanupState.NOT_REQUIRED
     assert durable.resource_state is ResourceState.READY
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("target", "executed"), [
+    ({"target": "[0]"}, True),
+    ({"index": 0, "element": "0"}, True),
+    ({"target": "-1"}, False),
+    ({"target": "1 or 2"}, False),
+    ({"index": 0, "target": "[1]"}, False),
+])
+async def test_model_target_alias_reaches_dispatch_only_when_unambiguous(runtime, target, executed):
+    _, _, snapshot, page = runtime
+    register(runtime)
+    agent = WebAgent()
+    agent._snapshot = AsyncMock(return_value=snapshot)
+    agent._execute = AsyncMock()
+    agent._decide = AsyncMock(side_effect=[
+        {"action": "click", **target},
+        {"action": "done", "result": "finished", "success": True},
+    ])
+    result = await agent.run("Read details", page.url, "user", run_id="run", task_id="task")
+    assert result["steps"][0]["executed"] is executed
+    if executed:
+        assert agent._execute.await_args.args[1]["index"] == 0
+    else:
+        agent._execute.assert_not_awaited()

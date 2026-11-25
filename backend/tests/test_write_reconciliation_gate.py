@@ -16,13 +16,14 @@ the uncertainty instead of blind-replaying:
 import json
 import threading
 import uuid
+from urllib.request import urlopen
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 
-_DOCS = {"by_key": {}, "count": 0}
+_DOCS = {"by_key": {}, "records": [], "attempts": 0}
 
 
 class _DocHandler(BaseHTTPRequestHandler):
@@ -33,7 +34,7 @@ class _DocHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         out = json.dumps({"ok": True,
-                          "documents": list(_DOCS["by_key"].values())}).encode()
+                          "documents": _DOCS["records"]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))
@@ -43,13 +44,14 @@ class _DocHandler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
-        key = self.headers.get("Idempotency-Key") or ""
+        _DOCS["attempts"] += 1
+        key = self.headers.get("Idempotency-Key") if self.server.supports_keys else None
         if key and key in _DOCS["by_key"]:
             payload = _DOCS["by_key"][key]
             status = 200  # provider dedupe: the SAME document comes back
         else:
-            _DOCS["count"] += 1
-            payload = {"id": f"doc-{_DOCS['count']}", "title": body.get("title", "")}
+            payload = {"id": f"doc-{len(_DOCS['records']) + 1}", "title": body.get("title", "")}
+            _DOCS["records"].append(payload)
             if key:
                 _DOCS["by_key"][key] = payload
             status = 201
@@ -61,14 +63,15 @@ class _DocHandler(BaseHTTPRequestHandler):
         self.wfile.write(out)
 
 
-@pytest.fixture(scope="module")
-def doc_server():
-    _DOCS["by_key"] = {}
-    _DOCS["count"] = 0
+@pytest.fixture(params=[True, False], ids=["provider-with-keys", "provider-without-keys"])
+def doc_server(request):
+    _DOCS.update(by_key={}, records=[], attempts=0)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _DocHandler)
+    server.supports_keys = request.param
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
+    server.server_close()
 
 
 @pytest_asyncio.fixture
@@ -162,11 +165,11 @@ async def _register(harness, manifest, mcp_id):
 
 
 @pytest.mark.asyncio
-async def test_lost_write_acknowledgement_reconciles_to_one_document(write_harness, doc_server):
+async def test_lost_write_acknowledgement_reconciles_to_one_document(write_harness, doc_server, monkeypatch):
     from backend.engine.idempotency_guard import IdempotencyGuard
     from backend.mcp.builder.openapi_parser import OpenAPIParser
 
-    OpenAPIParser._LOOPBACK_TESTING = True
+    monkeypatch.setattr(OpenAPIParser, "_LOOPBACK_TESTING", True)
     mcp_id, manifest = _register_write_connector(write_harness, doc_server)
     await _register(write_harness, manifest, mcp_id)
     context = {"user_id": "w-user", "run_id": "runW-1", "task_id": "write-1",
@@ -188,7 +191,7 @@ async def test_lost_write_acknowledgement_reconciles_to_one_document(write_harne
     write_harness.idem.commit_success = type(write_harness.idem).commit_success.__get__(write_harness.idem)
     # The surfaced failure names the uncertainty, not a generic crash.
     assert "uncertain" in str(first.value).lower(), str(first.value)
-    assert _DOCS["count"] == 1, "the remote write must have landed exactly once"
+    assert len(_DOCS["records"]) == 1, "the remote write must have landed exactly once"
 
     # The ledger holds the entry as uncertain — never failed.
     key = IdempotencyGuard.compute_key(
@@ -203,10 +206,14 @@ async def test_lost_write_acknowledgement_reconciles_to_one_document(write_harne
         await write_harness.router.execute_tool_safe(
             f"{mcp_id}__createDocument", {"title": "Test Doc"}, context=context)
     assert "uncertain" in str(blocked.value).lower(), str(blocked.value)
-    assert _DOCS["count"] == 1, "a blocked retry must not write again"
+    assert len(_DOCS["records"]) == 1, "a blocked retry must not write again"
 
     # 4. Reconciliation commits the provider-verified outcome.
-    doc = _DOCS["by_key"][key]
+    with urlopen(f"{doc_server}/documents", timeout=3) as response:
+        documents = json.load(response)["documents"]
+    assert len(documents) == 1
+    doc = documents[0]
+    assert doc["title"] == "Test Doc"
     await write_harness.idem.reconcile_uncertain(key, "completed",
                                                  json.dumps(doc))
     replay = await write_harness.router.execute_tool_safe(
@@ -214,5 +221,5 @@ async def test_lost_write_acknowledgement_reconciles_to_one_document(write_harne
     # The zero-cost replay returns the provider-verified document exactly
     # as reconciliation committed it.
     assert replay.get("id") == doc["id"], replay
-    assert _DOCS["count"] == 1, "the workflow must reference exactly ONE document"
-    OpenAPIParser._LOOPBACK_TESTING = False
+    assert len(_DOCS["records"]) == 1, "the workflow must reference exactly ONE document"
+    assert _DOCS["attempts"] == 1, "recovery must issue no second POST"

@@ -100,6 +100,7 @@ class MCPFactoryAgent:
         build_id: Optional[str] = None,
         auth_type: str = "API_KEY",
         intent: str = "",
+        browser_requested: bool = False,
     ) -> Dict[str, Any]:
         logs: list = []
         try:
@@ -122,6 +123,7 @@ class MCPFactoryAgent:
             lowered_source = (source or "").lower()
             discovered: Optional[tuple] = None
             if (method in ("prompt", "url", "website")
+                    and not (method == "website" and browser_requested)
                     and not any(p in lowered_source for p in _EXPLICIT_BROWSER)):
                 spec_url = source if str(source).startswith("http") else default_start_url(source, "")
                 if spec_url.startswith("http") and "example.com" not in spec_url:

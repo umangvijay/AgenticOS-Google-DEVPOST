@@ -207,3 +207,13 @@ async def test_unvalidated_operation_stays_blocked_until_probe(stamp):
     names = [t["name"] for t in catalog]
     assert "runOnSite" not in names, (
         "unvalidated browser operations must stay blocked")
+
+
+@pytest.mark.asyncio
+async def test_installed_action_without_evidence_does_not_queue_a_build(stamp):
+    from backend.services.built_capability import _resolve_installed_operation
+    from types import SimpleNamespace
+    repo, mid = stamp["repo"], stamp["mcp_id"]
+    await repo.set_mcp_enabled(mid, True)
+    with pytest.raises(RuntimeError, match="requires current operation validation"):
+        await _resolve_installed_operation(SimpleNamespace(mcp_repo=repo), "user-1", "runOnSite")

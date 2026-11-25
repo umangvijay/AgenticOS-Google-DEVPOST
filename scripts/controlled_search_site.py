@@ -22,6 +22,7 @@ read.
 import hashlib
 import hmac
 import json
+from html import escape
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,9 +34,9 @@ _LOCK = threading.Lock()
 
 _SHOP_DATA = {
     "items": [
-        {"title": "Notebook, spiral, A5", "id": "item-1"},
-        {"title": "Blue notebook, hardcover, A4", "id": "item-2"},
-        {"title": "Ballpoint pen, 12-pack", "id": "item-3"},
+        {"title": "Notebook, spiral, A5", "id": "item-1", "category": "Stationery", "score": 3.90},
+        {"title": "Blue notebook, hardcover, A4", "id": "item-2", "category": "Stationery", "score": 7.90},
+        {"title": "Ballpoint pen, 12-pack", "id": "item-3", "category": "Stationery", "score": 2.50},
     ]}
 
 
@@ -109,7 +110,7 @@ _FEEDS = {
          "url": "http://sandtable-controlled-site:8777/jobs/sh-905", "remote": True, "open": True},
     ]},
 }
-_TRACKER = {"records": []}
+_TRACKER = {"records": [], "write_attempts": 0}
 
 _JOBS = {
     "a": {"records": [
@@ -134,7 +135,7 @@ _OPENAPI_SPEC = {
     "openapi": "3.0.3",
     "info": {"title": "Controlled Shop API", "version": "1.0.0",
              "description": "Machine-readable definition for the controlled shop test service."},
-    "servers": [{"url": "http://sandtable-controlled-site:8777"}],
+    "servers": [{"url": "/"}],
     "paths": {
         "/data": {"get": {
             "operationId": "listData",
@@ -204,7 +205,8 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif parsed.path == "/tracker":
-            body = json.dumps({"records": _TRACKER["records"]}).encode()
+            with _LOCK:
+                body = json.dumps(_TRACKER).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -248,10 +250,10 @@ class H(BaseHTTPRequestHandler):
                 (i["title"], i["category"], i["score"]) for i in _SHOP_DATA["items"]]
             n = len(items)
             code = _fresh_code(q or "(landing)")
-            query = q
+            query = escape(q)
             rows = "\n".join(
-                '<div class="item"><h3>' + t + '</h3>'
-                '<p>' + c + ' \u00b7 <span class="score">$' + format(p, '.2f') + '</span></p></div>'
+                '<div class="item"><h3>' + escape(t) + '</h3>'
+                '<p>' + escape(c) + ' \u00b7 <span class="score">$' + format(p, '.2f') + '</span></p></div>'
                 for (t, c, p) in items)
             body = _PAGE.format(query=query, n=n, items=rows, code=code).encode()
             self.send_response(200)
@@ -260,21 +262,19 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         else:
-            self.send_response(404)
-            self.end_headers()
+            self.send_error(404)
 
     def do_PUT(self):
         parsed = urlparse(self.path)
         if parsed.path != "/data":
-            self.send_response(404)
-            self.end_headers()
+            self.send_error(404)
             return
         length = int(self.headers.get("Content-Length") or 0)
         try:
             new_items = json.loads(self.rfile.read(length))
             _SHOP_DATA["items"] = [
-                {"title": str(i["title"]), "category": str(i.get("category", "")),
-                 "score": float(i["score"])} for i in new_items]
+                {**i, "title": str(i["title"]), "category": str(i.get("category", "")),
+                 "score": float(i.get("score", 0))} for i in new_items]
             body = json.dumps({"ok": True, "count": len(_SHOP_DATA["items"])}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -282,8 +282,7 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         except Exception:
-            self.send_response(400)
-            self.end_headers()
+            self.send_error(400)
 
     def do_POST(self):
         parsed = urlparse(self.path)
@@ -293,15 +292,17 @@ class H(BaseHTTPRequestHandler):
             items = body.get("records") or body.get("items") or []
             if not isinstance(items, list):
                 items = [items]
-            for item in items:
-                if isinstance(item, dict) and item.get("id"):
-                    existing = next((r for r in _TRACKER["records"]
-                                     if r.get("id") == item["id"]), None)
-                    if existing:
-                        existing.update(item)
-                    else:
-                        _TRACKER["records"].append(dict(item))
-            out = json.dumps({"ok": True, "count": len(_TRACKER["records"])}).encode()
+            with _LOCK:
+                _TRACKER["write_attempts"] += 1
+                for item in items:
+                    if isinstance(item, dict) and item.get("id"):
+                        existing = next((r for r in _TRACKER["records"]
+                                         if r.get("id") == item["id"]), None)
+                        if existing:
+                            existing.update(item)
+                        else:
+                            _TRACKER["records"].append(dict(item))
+                out = json.dumps({"ok": True, "count": len(_TRACKER["records"])}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(out)))
@@ -309,8 +310,7 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(out)
             return
         if parsed.path != "/gen-code":
-            self.send_response(404)
-            self.end_headers()
+            self.send_error(404)
             return
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length)

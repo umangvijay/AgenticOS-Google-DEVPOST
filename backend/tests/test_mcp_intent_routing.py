@@ -140,3 +140,16 @@ async def test_requirements_reply_is_available_during_a_model_outage(monkeypatch
     assert "Vault" in result["reply"]
     assert "Model Context Protocol" in result["reply"]
     assert plan_from_goal("What is an MCP server?").tasks[0].input_data == {"prompt": "What is an MCP server?"}
+
+
+def test_named_browser_stamp_routes_fixed_read_to_right_integration():
+    goal = "Use the second-shop integration's readStartPage operation."
+    catalog = [
+        {"name": "readStartPage", "operation_kind": "browser", "probe_valid": True,
+         "mcp_name": name, "mcp_id": key, "agent_tool_name": key + "__readStartPage",
+         "input_schema": {"properties": {}, "additionalProperties": False}}
+        for key, name in [("1", "first-shop"), ("2", "second-shop")]
+    ]
+    task = plan_from_goal(goal, catalog=catalog).tasks[0]
+    assert task.input_data["agent_tool_name"] == "2__readStartPage"
+    assert task.input_data["arguments"] == {}

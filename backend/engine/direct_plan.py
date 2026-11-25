@@ -175,40 +175,21 @@ def _explicit_operation(text: str, catalog: Optional[Sequence[Any]] = None):
     lim = re.search(r"limit\s*(?:of|=|:)?\s*(\d+)", lowered)
     if lim:
         args["limit"] = int(lim.group(1))
-    if catalog:
-        candidates = []
-        # Word-boundary match against the raw text — a substring inside a
-        # longer identifier must not resolve ("list" is not "listData").
-        for raw in catalog:
-            tool = raw if isinstance(raw, dict) else {}
-            op_name = str(tool.get("name") or "")
-            if not op_name:
-                continue
-            pattern = op_name.replace(" ", "").lower()
-            if len(pattern) < 4:
-                continue
-            if re.search(rf"(?<![a-z0-9]){re.escape(pattern)}(?![a-z0-9])",
-                         lowered):
-                import os as _os
-                if _os.environ.get("PARK_DEBUG"):
-                    print("PLOP match:", op_name, "| ok:", tool.get("operation_kind"),
-                          "| pv:", tool.get("probe_valid"), "| atn:",
-                          repr(tool.get("agent_tool_name")), flush=True)
-                # §5.1: browser-kind ops carry the user's ACTUAL intent into
-                # the browser agent's decision loop — the goal_template is
-                # only a fallback, so without this the agent opened the start
-                # page and stopped instead of doing what was asked.
-                if str(tool.get("operation_kind") or "") == "browser":
-                    args.setdefault("goal", text.strip()[:800])
-                # §5.1: several connectors may export the same op name —
-                # prefer the one whose start-page probe is CURRENT.
-                if tool.get("operation_kind") == "browser" and not tool.get("probe_valid"):
-                    candidates.append((op_name,
-                                       str(tool.get("agent_tool_name") or ""), args))
-                    continue
-                return op_name, str(tool.get("agent_tool_name") or ""), args
-            if candidates:
-                return candidates[0]
+    entries = [t for t in (catalog or []) if isinstance(t, dict)]
+    # A connector named in the request takes precedence when multiple
+    # installed connectors publish an operation with the same name.
+    mentioned = {
+        t["mcp_id"] for t in entries if t.get("mcp_id") and t.get("mcp_name")
+        and re.search(rf"(?<![\w-]){re.escape(t['mcp_name'])}(?![\w-])", text, re.I)
+    }
+    candidates = [t for t in entries if str(t.get("name", "")).casefold() == named.casefold()
+                  and (not mentioned or t.get("mcp_id") in mentioned)]
+    if candidates:
+        selected = next((t for t in candidates if t.get("probe_valid")), candidates[0])
+        properties = (selected.get("input_schema") or {}).get("properties") or {}
+        if selected.get("operation_kind") == "browser" and "goal" in properties:
+            args["goal"] = text.strip()[:800]
+        return selected["name"], str(selected.get("agent_tool_name") or ""), args
     # §3.2: the request EXPLICITLY names an operation no installed
     # connector publishes — still emit the connector_call. Dispatch
     # resolves nothing, queues the linked build, and parks the run; the

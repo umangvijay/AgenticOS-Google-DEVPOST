@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import re
+import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -100,19 +101,12 @@ def _write_files(dest: Path, files: List[Dict[str, Any]]) -> List[str]:
         if rel == "artifact.json" or rel in written:
             raise ArtifactError("Reserved or duplicate artifact path")
         raw = item.get("content")
-        if isinstance(raw, bytes):
-            encoded = raw
-            target = dest / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(encoded)
-        else:
-            content = str(raw or "")
-            encoded = content.encode("utf-8")
-            target = dest / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+        encoded = raw if isinstance(raw, bytes) else str(raw or "").encode("utf-8")
         if len(encoded) > MAX_FILE_BYTES:
             raise ArtifactError(f"Generated file {rel} exceeds the size limit")
+        target = dest / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(encoded)
         written.append(rel)
     return written
 
@@ -321,8 +315,9 @@ def _persist_artifact_remote(metadata: Dict[str, Any], dest: Path) -> None:
         path = dest / rel
         if not path.is_file():
             raise ArtifactError("Artifact file missing before upload")
-        content = path.read_text(encoding="utf-8")
-        total_bytes += len(content.encode("utf-8"))
+        raw = path.read_bytes()
+        content = raw if path.suffix.lower() == ".pdf" else raw.decode("utf-8")
+        total_bytes += len(raw)
         if total_bytes > 8_000_000:
             raise ArtifactError("Artifact exceeds the cloud transaction size limit")
         doc_id = hashlib.sha256(f"{aid}/{rel}".encode("utf-8")).hexdigest()
@@ -338,7 +333,7 @@ def _persist_artifact_remote(metadata: Dict[str, Any], dest: Path) -> None:
     batch.commit()
 
 
-def save_user_files(user_id: str, name: str, files: List[Dict[str, str]]) -> Dict[str, Any]:
+def save_user_files(user_id: str, name: str, files: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Persist arbitrary agent-produced files as a downloadable artifact.
     Used by the create_files orchestrator tool (reports, CSVs, code, docs)."""
     # Input validation at the boundary: a model can emit `files` as a list
@@ -348,9 +343,10 @@ def save_user_files(user_id: str, name: str, files: List[Dict[str, str]]) -> Dic
     if not isinstance(files, list) or not files or not all(
             isinstance(f, dict)
             and isinstance(f.get("path"), str)
-            and isinstance(f.get("content"), str) for f in files):
+            and (isinstance(f.get("content"), str) or (f["path"].lower().endswith(".pdf")
+                 and isinstance(f.get("content"), bytes))) for f in files):
         raise ArtifactError(
-            "Each file must be an object with string 'path' and string 'content'")
+            "Each file must be an object with string 'path' and string 'content' or PDF bytes")
     import re as _re
     import uuid as _uuid
     safe_name = _re.sub(r"[^a-zA-Z0-9_-]+", "-", (name or "files").strip()).strip("-").lower()[:40] or "files"
@@ -387,7 +383,7 @@ def save_user_files(user_id: str, name: str, files: List[Dict[str, str]]) -> Dic
 
 
 async def save_user_files_with_delivery(user_id: str, name: str,
-                                        files: List[Dict[str, str]],
+                                        files: List[Dict[str, Any]],
                                         *, tenant_id: str = "",
                                         run_id: Optional[str] = None,
                                         task_id: Optional[str] = None,
@@ -536,32 +532,10 @@ def load_artifact(user_id: str, artifact_id: str) -> Dict[str, Any]:
 
 
 def read_artifact_content(user_id: str, artifact_id: str, relpath: str) -> str:
-    rel = _safe_relpath(relpath)
-    metadata = load_artifact(user_id, artifact_id)
-    if rel not in _file_paths(metadata):
-        raise ArtifactError("File is not part of this artifact")
-    path = _artifact_dir(user_id, artifact_id) / rel
-    if path.is_file():
-        path.resolve().relative_to((artifacts_root() / user_id / artifact_id).resolve())
-        content = path.read_text(encoding="utf-8")
-        expected = metadata.get("checksums", {}).get(rel)
-        if expected and hashlib.sha256(content.encode()).hexdigest() != expected:
-            raise ArtifactError("Artifact integrity check failed")
-        return content
-    if _use_firestore():
-        db = _firestore_sync()
-        if db is not None:
-            doc_id = hashlib.sha256(f"{artifact_id}/{rel}".encode("utf-8")).hexdigest()
-            doc = db.collection("artifact_files").document(doc_id).get()
-            if doc.exists:
-                data = doc.to_dict() or {}
-                if data.get("user_id") == user_id:
-                    content = str(data.get("content") or "")
-                    expected = metadata.get("checksums", {}).get(rel)
-                    if expected and hashlib.sha256(content.encode()).hexdigest() != expected:
-                        raise ArtifactError("Artifact integrity check failed")
-                    return content
-    raise ArtifactError("File not found")
+    try:
+        return read_artifact_file(user_id, artifact_id, relpath).read_bytes().decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ArtifactError("This artifact contains binary data") from exc
 
 
 def read_artifact_file(user_id: str, artifact_id: str, relpath: str) -> Path:
@@ -569,28 +543,38 @@ def read_artifact_file(user_id: str, artifact_id: str, relpath: str) -> Path:
     metadata = load_artifact(user_id, artifact_id)
     if rel not in _file_paths(metadata):
         raise ArtifactError("File is not part of this artifact")
-    path = _artifact_dir(user_id, artifact_id) / rel
-    if path.is_file():
-        path.resolve().relative_to((artifacts_root() / user_id / artifact_id).resolve())
-        # §28.8: the integrity re-check is DIGEST-based (binary-safe) —
-        # the previous utf-8 decode refused valid PDF bytes, and dropping
-        # the check entirely would let tampered bytes be served. The
-        # comparison is against the RECORDED manifest digest, never a
-        # recomputation of the (possibly tampered) file itself.
-        metadata = load_artifact(user_id, artifact_id)
-        expected_sha = (metadata.get("checksums") or {}).get(rel)
-        stored = path.read_bytes()
-        if (expected_sha is None
-                or hashlib.sha256(stored).hexdigest() != expected_sha):
-            raise ArtifactError(
-                f"stored bytes for {rel} fail the recorded integrity check "
-                "— refusing to serve missing or tampered content")
-        return path
-    content = read_artifact_content(user_id, artifact_id, rel)
-    dest = _artifact_dir(user_id, artifact_id) / rel
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(content, encoding="utf-8")
-    return dest
+    folder = _artifact_dir(user_id, artifact_id)
+    path = folder / rel
+    if not path.resolve().is_relative_to(folder.resolve()):
+        raise ArtifactError("Artifact path escapes storage")
+    cached = path.is_file()
+    if cached:
+        content = path.read_bytes()
+    else:
+        db = _firestore_sync() if _use_firestore() else None
+        if db is None:
+            raise ArtifactError("File not found")
+        doc_id = hashlib.sha256(f"{artifact_id}/{rel}".encode()).hexdigest()
+        doc = db.collection("artifact_files").document(doc_id).get()
+        data = (doc.to_dict() or {}) if doc.exists else {}
+        raw = data.get("content")
+        if data.get("user_id") != user_id or not isinstance(raw, (str, bytes)):
+            raise ArtifactError("File not found")
+        content = raw.encode("utf-8") if isinstance(raw, str) else raw
+
+    if hashlib.sha256(content).hexdigest() != (metadata.get("checksums") or {}).get(rel):
+        raise ArtifactError(f"Stored bytes for {rel} fail the recorded integrity check")
+    if not cached:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            temporary = Path(tmp.name)
+            try:
+                tmp.write(content)
+                tmp.close()
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+    return path
 
 
 # ── Phase 17 (review gap): PRODUCTION callers for the deliverable
@@ -610,7 +594,7 @@ def _file_entries(dest: Path, written: List[str]) -> List[Dict[str, Any]]:
     for rel in written:
         p = dest / rel
         data = p.read_bytes()
-        entries.append({"path": rel, "content": data.decode("utf-8"),
+        entries.append({"path": rel, "content": data if p.suffix.lower() == ".pdf" else data.decode("utf-8"),
                         "sha256": _hl_sha(data),
                         "byte_length": len(data)})
     return entries

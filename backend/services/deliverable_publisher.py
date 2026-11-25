@@ -103,7 +103,8 @@ async def publish_deliverable(*, repo, deliverable_id: str,
                           require_integrity=False)
         # Stage 4: checksums from the FINAL bytes.
         for f in files:
-            content = (f.get("content") or "").encode("utf-8")
+            raw = f.get("content") or ""
+            content = raw if isinstance(raw, bytes) else raw.encode("utf-8")
             f.update(checksum_file_bytes(content))
         tx.stage = "checksummed"
         if fail_after == "checksummed":
@@ -129,6 +130,9 @@ async def publish_deliverable(*, repo, deliverable_id: str,
         if fail_after == "stored_verified":
             raise RuntimeError("injected failure after stored-verify")
         # Stage 7: publish the authoritative manifest.
+        # Binary payloads are stored separately and cannot enter JSON manifests.
+        files = [{k: v for k, v in f.items() if k != "content" or not isinstance(v, bytes)}
+                 for f in files]
         checksum = content_checksum(files)
         await repo.transition(deliverable_id, "stored",
                               file_manifest=files,

@@ -236,6 +236,7 @@ async def request_durable_build(
         "input_data": _json.dumps({
             "method": method, "source": source, "name": name or "",
             "build_id": build_id, "intent": source[:4000],
+            "browser_requested": method == "website" and origin == ORIGIN_API,
             # Credential binding REFERENCE — resolved at the execution
             # boundary, never the secret (§12.6).
             "credential_reference": credential_reference,

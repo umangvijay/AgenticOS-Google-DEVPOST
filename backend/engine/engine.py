@@ -1418,6 +1418,7 @@ class WorkflowEngine:
                 build_id=str(interpolated_input.get("build_id") or "") or None,
                 auth_type=str(interpolated_input.get("auth_type") or "API_KEY"),
                 intent=str(interpolated_input.get("intent") or run.goal),
+                browser_requested=interpolated_input.get("browser_requested") is True,
             )
             if isinstance(result, dict) and result.get("status") == "error":
                 raise RuntimeError(result.get("message") or "MCP build failed")
@@ -1694,15 +1695,18 @@ class WorkflowEngine:
                 from backend.services.usage_normalizer import (
                     estimate_units_from_text,
                 )
-                from backend.services.llm_context import get_user_id
+                from backend.services.llm_context import active_llm_provider, get_user_id
                 _budget = get_budget_service()
                 async with _budget.metered_call(
                     user_id=get_user_id() or run.user_id,
                     estimated_input_units=estimate_units_from_text(prompt),
-                    provider="gemini", model=model_name,
+                    provider=active_llm_provider(), model=model_name,
                     purpose="engine_generation",
                     run_id=run_id,
-                    call_id=f"engine:{run_id}:{task_id}:{model_name}",
+                    # Approval resumes and durable retries are distinct provider
+                    # calls. Replays of the same task attempt keep the same key.
+                    task_id=task_id,
+                    call_id=f"engine:{run_id}:{task_id}:{model_name}:{task.attempt}:{approved_req_id or 'initial'}",
                 ) as _call:
                     await _call.mark_dispatched()
                     async for event in runner.run_async(

@@ -280,3 +280,26 @@ async def test_chat_tool_dispatches_child_and_parks_parent_with_its_build_id(fac
     record = await factory.mcp_repo.get_build(approval.arguments["build_id"])
     assert record["parent_run_id"] == "parent" and record["method"] == "website"
     assert record["required_operations"] == ["readStartPage"]
+
+
+@pytest.mark.asyncio
+async def test_browser_selected_in_stamps_skips_spec_discovery(factory, monkeypatch):
+    from unittest.mock import AsyncMock
+    from backend.agents.mcp_factory.mcp_factory_agent import MCPFactoryAgent
+    from backend.services.connector_build_service import ORIGIN_API, request_durable_build
+
+    site = "https://shop.example.test/search"
+    result = await request_durable_build(factory, user_id="u1", method="website", source=site,
+                                         name="Shop browser", origin=ORIGIN_API)
+    run = await factory.workflow_repo.get_run(result["run_id"])
+    task = run["tasks"][0]["input_data"]
+    assert task["browser_requested"] is True
+    builder = MCPFactoryAgent(factory.mcp_repo)
+    discover = AsyncMock()
+    website = AsyncMock(return_value={"status": "success"})
+    monkeypatch.setattr(builder, "_try_well_known_specs", discover)
+    monkeypatch.setattr(builder, "_build_website", website)
+    assert await builder.run_build(user_id="u1", method=task["method"], source=task["source"],
+                                   browser_requested=task["browser_requested"]) == {"status": "success"}
+    discover.assert_not_awaited()
+    website.assert_awaited_once()

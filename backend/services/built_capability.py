@@ -22,19 +22,24 @@ from typing import Optional
 from backend.repositories.wait_repository import get_wait_repo
 from backend.services.connector_eligibility import evaluate_capability_readiness
 from backend.services.approvals_engine import ApprovalRequiredException
-from backend.services.auth_challenges import ChallengePause
 
 _URL_RE = re.compile(r"https?://[^\s\"'<>]+")
 
 
-async def _resolve_installed_operation(router, user_id: str, operation: str):
+async def _resolve_installed_operation(router, user_id: str, operation: str, requested_text: str = ""):
     """The owner's enabled connector publishing `operation` with CURRENT
     validation evidence — or None when no installed capability covers it."""
     if not operation or "__" in operation:
         raise ValueError("A single generated operation name is required")
     mcps = await router.mcp_repo.list_mcps(user_id)
-    for mcp in mcps or []:
-        if not mcp.get("is_enabled") or mcp.get("owner") != user_id:
+    owned = [m for m in (mcps or []) if m.get("owner") == user_id]
+    named = [m for m in owned if m.get("name") and re.search(
+        rf"(?<![\w-]){re.escape(m['name'])}(?![\w-])", requested_text, re.I)]
+    found = False
+    for mcp in named or owned:
+        if not mcp.get("is_enabled"):
+            if named:
+                raise RuntimeError(f"Enable the existing integration '{mcp['name']}' before using '{operation}'.")
             continue
         cached = await router.mcp_repo.get_cached_tools(mcp["mcp_id"])
         for tool in cached or []:
@@ -42,6 +47,7 @@ async def _resolve_installed_operation(router, user_id: str, operation: str):
                 else getattr(tool, "tool_name", None)
             if tool_name != operation:
                 continue
+            found = True
             runs = await router.mcp_repo.list_validation_runs(mcp["mcp_id"])
             readiness = evaluate_capability_readiness(
                 mcp, {"status": "success", "mcp_id": mcp["mcp_id"],
@@ -49,6 +55,11 @@ async def _resolve_installed_operation(router, user_id: str, operation: str):
                       "required_operations": [operation]}, runs)
             if readiness["ready"]:
                 return mcp
+    if found:
+        raise RuntimeError(f"The installed operation '{operation}' requires current operation validation. "
+                           "Review its readiness in Stamps.")
+    if named:
+        raise RuntimeError(f"The named integration does not publish '{operation}'. Review its operations in Stamps.")
     return None
 
 
@@ -186,39 +197,9 @@ async def invoke_built_capability(router, workflow_repo, context, inputs):
                     arguments = inputs.get("arguments", {})
                     if not isinstance(arguments, dict):
                         raise ValueError("Tool arguments must be an object")
-                    import logging as _logging
-                    _log = _logging.getLogger(__name__)
-                    try:
-                        _log.error("PINNED-DISPATCH %s starting (args keys %s)",
-                                     pinned, sorted(arguments.keys()))
-                        out = await router.execute_tool_safe(
-                            pinned, arguments, context=context)
-                        _log.error("PINNED-DISPATCH %s completed ok", pinned)
-                        return out
-                    except (ApprovalRequiredException, ChallengePause):
-                        _log.error("PINNED-DISPATCH %s parked for approval", pinned)
-                        raise
-                    except Exception as _exc:
-                        _log.error("PINNED-DISPATCH %s failed: %s: %s",
-                                     pinned, type(_exc).__name__, str(_exc)[:200])
-                        # §5.1: approval parks and security challenges MUST
-                        # propagate — the engine parks the task and the user
-                        # resolves it. Swallowing them here silently re-routed
-                        # browser actions into the build queue (observed live:
-                        # runOnSite parked on a failed build instead of the
-                        # tool-approval the policy raised).
-                        raise
-                    except Exception:
-                        # §5.1: the pinned failure must be VISIBLE — a silent
-                        # fall-through hid the real browser failure behind a
-                        # confusing build attempt.
-                        import logging as _logging
-                        _logging.getLogger(__name__).warning(
-                            "Pinned dispatch of %s failed; falling through to "
-                            "installed-operation resolution", pinned, exc_info=True)
-                        pass
+                    return await router.execute_tool_safe(pinned, arguments, context=context)
                 installed = await _resolve_installed_operation(
-                    router, context.get("user_id"), operation)
+                    router, context.get("user_id"), operation, inputs.get("requested_text") or "")
                 if installed is not None:
                     arguments = inputs.get("arguments", {})
                     if not isinstance(arguments, dict):

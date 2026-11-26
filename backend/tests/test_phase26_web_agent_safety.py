@@ -220,3 +220,47 @@ async def test_model_target_alias_reaches_dispatch_only_when_unambiguous(runtime
         assert agent._execute.await_args.args[1]["index"] == 0
     else:
         agent._execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_only_followup_can_claim_the_returned_page(runtime, monkeypatch):
+    from backend.api.routers import browser_viewer
+    from backend.services.browser_execution import BrowserExecutionService
+
+    repo, owned, snapshot, page = runtime
+    svc = BrowserExecutionService(worker_id=WORKER_ID)
+    monkeypatch.setattr(browser_viewer, "get_browser_service", lambda: svc)
+    register(runtime)
+    agent = WebAgent()
+    agent._read_visible_answer = AsyncMock(return_value=None)
+    agent._snapshot = AsyncMock(return_value=snapshot)
+    agent._decide = AsyncMock(return_value={"action": "done", "success": True, "result": "Details"})
+    await agent.run("Read details", page.url, "user", run_id="run", task_id="task",
+                    emit_browser_frame=AsyncMock())
+    assert await local.sweep_expired_sessions() == 0
+    claim = svc.claim_returned_page
+    assert await claim("user", "run", "new", "next", page.url) is None
+    await svc.request_takeover("user", owned.session_id)
+    page.url = "https://example.com/results?selection=human"
+    await svc.return_control("user", owned.session_id)
+    for user, parent, url in [("other", "run", page.url), ("user", "unrelated", page.url),
+                              ("user", "run", "https://else.example.com/")]:
+        assert await claim(user, parent, "new", "next", url) is None
+    snapshot["url"] = page.url
+    await agent.run("Read current selection", "https://example.com/", "user",
+                    run_id="new", task_id="next", parent_run_id="run", continue_on_returned_page=True)
+    assert agent._decide.await_args.args[0] == "Read current selection"
+    assert agent._decide.await_args.args[1]["url"] == page.url
+    row = await repo.get_session(owned.session_id)
+    assert (row.run_id, row.task_id, row.resource_state) == ("new", "next", ResourceState.CLOSED)
+    assert not local._SESSIONS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer,expected", [("green folder", "green folder"), ("blue folder", None), (None, None)])
+async def test_read_after_return_requires_visible_text(monkeypatch, answer, expected):
+    monkeypatch.setattr("backend.services.web_agent.gemini_client.generate_json",
+                        AsyncMock(return_value={"answer": answer}))
+    decision = await WebAgent()._read_visible_answer(
+        "Read the selected product", {"text": "Selected: green folder", "url": "https://example.com/"}, [], {})
+    assert (decision and decision["result"]) == expected

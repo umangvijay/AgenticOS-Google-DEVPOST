@@ -336,6 +336,16 @@ class BrowserSessionRepository:
             (owner_user_id, epoch_now()))
         return [dict(r) for r in rows]
 
+    async def claim_returned_run(self, session_id, worker_id, owner_epoch, parent_run_id, run_id, task_id):
+        now = epoch_now()
+        cursor = await self.db.execute(
+            """UPDATE browser_sessions SET run_id=?, task_id=?, last_activity_at=?
+               WHERE session_id=? AND run_id=? AND owner_worker_id=? AND owner_epoch=?
+                 AND lease_expires_at>? AND resource_state='READY' AND controller_state='AGENT'""",
+            (run_id, task_id, now, session_id, parent_run_id, worker_id, owner_epoch, now))
+        await self.db.commit()
+        return await self.get_session(session_id) if cursor.rowcount else None
+
     async def rebind_run(self, session_id: str, run_id: str,
                          task_id: str, lease_seconds: int) -> None:
         """§5.1 same-session handback: a follow-up run re-attaches to the

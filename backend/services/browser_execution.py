@@ -199,6 +199,38 @@ class BrowserExecutionService:
         self._session_repo = None
         self._heartbeat_interval = 20
 
+    async def claim_returned_page(self, user_id, parent_run_id, run_id, task_id, start_url):
+        from backend.services.browser_sessions import put_session, take_retained
+
+        if not all((user_id, parent_run_id, run_id, task_id)):
+            return None
+        matches = [s for s in self._sessions.values()
+                   if s.owner_user_id == user_id and s.run_id == parent_run_id
+                   and s.state == "running" and s.controller_worker_id == "agent"
+                   and s._page and _origin_of(s._page.url) == _origin_of(start_url)
+                   and any(event.action == "return_control" for event in s.history)]
+        if len(matches) != 1:
+            return None
+        session = matches[0]
+        async with session._action_lock:
+            await self._assert_runtime_authority(session)
+            if (session.run_id != parent_run_id or session.controller_worker_id != "agent"
+                    or _origin_of(session._page.url) != _origin_of(start_url)):
+                return None
+            retained = take_retained(parent_run_id, session.task_id, session.session_id)
+            if retained is None:
+                return None
+            try:
+                row = await self._registry_call("claim_returned_run", session.session_id,
+                    self.worker_id, session._owner_epoch, parent_run_id, run_id, task_id)
+                if not row:
+                    return None
+                session.run_id, session.task_id = run_id, task_id
+                return session, row, retained
+            finally:
+                if session.run_id == parent_run_id:
+                    put_session(parent_run_id, session.task_id, retained)
+
     async def adopt_session(self, durable, *, playwright, browser, context, page):
         """Expose the WebAgent's actual handles; never launch a second browser."""
         from backend.models.browser_session import ControllerState

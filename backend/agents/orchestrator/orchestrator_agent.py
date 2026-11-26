@@ -200,13 +200,14 @@ def get_orchestrator_agent(tool_router=None, catalog_json: str = "[]", memory_re
         except Exception as e:
             raise RuntimeError(f"MCP integration build failed: {e}") from e
 
-    async def browse_website(goal: str, start_url: str, credential_name: str = "") -> str:
+    async def browse_website(goal: str, start_url: str, credential_name: str = "", continue_on_returned_page: bool = False) -> str:
         """Perform human-like work in a real web browser on the user's behalf:
         log in to a website, click buttons, fill forms, complete exercises/tasks,
         and extract information.
         Args:
             goal: Precise description of what to accomplish on the site
                 (e.g. "Log in, open today's exercises, and complete each one").
+            continue_on_returned_page: Use the tab returned by the user in the preceding run when they ask to continue there.
             start_url: The URL to open first (e.g. "https://example.com/login").
             credential_name: Optional name of a stored credential with the site login
                 (fields like username/password). Ask the user to store it via the
@@ -252,6 +253,8 @@ def get_orchestrator_agent(tool_router=None, catalog_json: str = "[]", memory_re
                 task_id=(execution_context or {}).get("task_id"),
                 emit_progress=_progress,
                 emit_browser_frame=(execution_context or {}).get("emit_browser_frame"),
+                parent_run_id=(execution_context or {}).get("parent_run_id"),
+                continue_on_returned_page=continue_on_returned_page,
                 resume_evidence=resume_evidence,
                 approval_ctx=approval_ctx,
             )

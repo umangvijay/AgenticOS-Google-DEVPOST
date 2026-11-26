@@ -1439,6 +1439,7 @@ class WorkflowEngine:
         
         context = {
             "run_id": run_id,
+            "parent_run_id": getattr(run, "parent_run_id", None),
             "task_id": task_id,
             "workflow_id": run.workflow_id,
             "user_id": run.user_id

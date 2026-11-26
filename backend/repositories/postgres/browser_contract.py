@@ -68,11 +68,22 @@ class PostgresBrowserContract:
             await conn.execute(
                 """UPDATE pg_browser_sessions SET session_metadata=$2::jsonb,state=$3,
                    owner_worker_id=$4,controller_worker_id=$4,controller_epoch=$5,
-                   lease_expires_at=$6,runtime_session_id=$7,last_activity_at=now()
+                   lease_expires_at=$6,runtime_session_id=$7,run_id=$8,task_id=$9,last_activity_at=now()
                    WHERE session_id=$1""", session_id, json.dumps(session.to_row()),
                 session.resource_state.value, session.owner_worker_id, session.owner_epoch,
-                datetime.fromtimestamp(session.lease_expires_at, timezone.utc), session.runtime_session_id)
+                datetime.fromtimestamp(session.lease_expires_at, timezone.utc), session.runtime_session_id,
+                session.run_id or "", session.task_id or "")
             return session if result is None else result
+
+    async def claim_returned_run(self, session_id, worker_id, owner_epoch, parent_run_id, run_id, task_id):
+        def claim(session):
+            if (session.run_id != parent_run_id or session.owner_worker_id != worker_id
+                    or session.owner_epoch != owner_epoch or session.lease_expires_at <= epoch_now()
+                    or session.resource_state is not ResourceState.READY
+                    or session.controller_state is not ControllerState.AGENT):
+                return False
+            session.run_id, session.task_id = run_id, task_id
+        return await self._edit_browser(session_id, claim)
 
     async def acquire_ownership(self, session_id, worker_id, tenant_id, lease_seconds, attempt=None):
         if attempt is None:

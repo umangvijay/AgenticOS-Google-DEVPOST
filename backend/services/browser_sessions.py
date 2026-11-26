@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 # challenge must not live in the worker's memory forever. Sessions older
 # than the lease are swept and closed.
 SESSION_LEASE_SECONDS = 1800
+HANDOFF_SECONDS = 600
 
 
 @dataclass
@@ -48,6 +49,16 @@ def get_session(run_id: str, task_id: str) -> Optional[BrowserSession]:
 
 def put_session(run_id: str, task_id: str, session: BrowserSession) -> None:
     _SESSIONS[session_key(run_id, task_id)] = session
+
+
+def take_retained(run_id, task_id, session_id):
+    key = session_key(run_id, task_id)
+    session = _SESSIONS.get(key)
+    if (session and session.extra.get("handback_keepalive")
+            and session.extra.get("durable_session_id") == session_id
+            and time.time() < session.created_at + HANDOFF_SECONDS):
+        return _SESSIONS.pop(key)
+    return None
 
 
 async def _close_resources(session: BrowserSession) -> bool:
@@ -97,7 +108,8 @@ async def sweep_expired_sessions(lease_seconds: int = SESSION_LEASE_SECONDS) -> 
     worker even when many challenge pauses accumulate."""
     now = time.time()
     expired = [key for key, s in _SESSIONS.items()
-               if now - getattr(s, "created_at", 0) > lease_seconds]
+               if now - s.created_at >= (min(HANDOFF_SECONDS, lease_seconds)
+                                         if s.extra.get("handback_keepalive") else lease_seconds)]
     closed = 0
     for key in expired:
         session = _SESSIONS.get(key)

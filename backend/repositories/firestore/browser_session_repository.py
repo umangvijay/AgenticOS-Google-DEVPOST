@@ -128,6 +128,24 @@ class FirestoreBrowserSessionRepository:
                 sessions.append(session)
         return sorted(sessions, key=lambda session: session.created_at, reverse=True)
 
+    async def claim_returned_run(self, session_id, worker_id, owner_epoch, parent_run_id, run_id, task_id):
+        db = await self._get_db()
+        ref = db.collection(COLLECTION).document(session_id)
+
+        @fs_types.async_transactional
+        async def claim(transaction):
+            snap = await ref.get(transaction=transaction)
+            data = snap.to_dict() or {}
+            if (data.get("run_id") != parent_run_id or data.get("owner_worker_id") != worker_id
+                    or data.get("owner_epoch") != owner_epoch or data.get("lease_expires_at", 0) <= epoch_now()
+                    or data.get("resource_state") != "READY" or data.get("controller_state") != "AGENT"):
+                return None
+            update = {"run_id": run_id, "task_id": task_id, "last_activity_at": epoch_now()}
+            transaction.update(ref, update)
+            return _doc_to_session({**data, **update}, session_id)
+
+        return await claim(db.transaction())
+
     async def acquire_ownership(self, session_id: str, worker_id: str,
                                 tenant_id: str, lease_seconds: int,
                                 attempt: int) -> Optional[BrowserSession]:

@@ -10,10 +10,7 @@ It is not a chatbot with canned replies. Runs hit live HTTP APIs, a real browser
 
 **Stack:** Next.js (port 3000) · FastAPI (port 8000) · SQLite locally · Firestore on Cloud Run · Gemini (AI Studio key locally, or Vertex on GCP).
 
-**Readiness — 31 October 2026:** committed baseline v5.5.0 is under review.
-Local tests do not establish production certification. Membership, spending,
-browser, connector-evidence, and recovery gates remain; newer working-tree fixes
-need regression verification. Registration does not make every tool executable.
+**Local qualification, 26 November 2026.** Chat built a six-operation MCP connector from a test shop’s OpenAPI definition. After validation and activation, a scheduled workflow called its inventory operation and returned the shop’s three records. Browser takeover and return ran locally. The live check that chat reports the exact value from the page left open by the user is still pending. [Release evidence](docs/RELEASE_EVIDENCE.md) · [Production readiness](docs/production-readiness.md).
 
 Use the [22-phase full-stack roadmap](docs/full-stack-roadmap.md) for implementation
 steps, existing/proposed file paths, dependencies, acceptance tests, and rollout.
@@ -33,7 +30,7 @@ The same codebase runs in both places. One setting switches storage; Gemini foll
 | Secrets | `.env` (gitignored) | Secret Manager |
 | Data | `data/agentos.db` | Firestore (survives scale-to-zero) |
 
-Repository: [umangvijay/AgentOS-an-Automation-tool](https://github.com/umangvijay/AgentOS-an-Automation-tool)
+Repository: [umangvijay/AgenticOS-Google-DEVPOST](https://github.com/umangvijay/AgenticOS-Google-DEVPOST)
 
 ### Phase 20 local-first infrastructure
 
@@ -213,7 +210,7 @@ Local stores: `data/agentos.db` (users, runs, tasks, MCP registry), vault cipher
 ## Quick start
 
 ```bash
-cd AgentOS
+cd AgenticOS-Google-DEVPOST
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 playwright install chromium

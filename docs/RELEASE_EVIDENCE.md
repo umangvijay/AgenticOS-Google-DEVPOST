@@ -9,6 +9,19 @@ cannot produce (a real deployment, provider accounts, or independent review).
 A finding is *closed* only when its evidence meets the acceptance criteria.
 A code change or passing narrow test alone does not close a broader guarantee.
 
+## Local qualification on 26 November 2026
+
+The following results apply to the Devpost implementation through `2315660`. The live runs used a controlled shop and a local Ollama model. Each check below identifies the scope of its evidence.
+
+| Check | Observed result |
+| --- | --- |
+| Chat → forge → validation → scheduled read | Chat created six operations from the shop’s OpenAPI definition. After Run Test and Enable, a clock-triggered workflow called `listData`, received HTTP 200 and returned all three inventory records. The test schedule was then paused. |
+| Browser connector from chat | An approved `readStartPage` call returned the title “Controlled Shop” and the workflow reached `COMPLETED`. |
+| Human browser handback | The user-side test changed the search to “green folder,” read the new page value and returned the same session to the agent. The live run stopped at another approval before chat returned that value. A repeat on the final revision remains open. |
+| Browser regression suite | All 37 tests in `backend/tests/test_phase26_web_agent_safety.py` passed on the source published at `2315660`. These checks use SQLite and simulated browser interactions. |
+
+The recovery rehearsal covered a separate local PostgreSQL database. Cross-instance artifact reads and recovery in a separate deployed environment still require verification. [Phase 4 rehearsal](PHASE4_REHEARSAL.md)
+
 ## Phase 3 admission & capacity — 31 October 2026
 
 Status: **verified (local)** for every item below; deployed-replica evidence

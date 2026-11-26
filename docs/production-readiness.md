@@ -1,6 +1,12 @@
 # Production readiness
 
-Updated 31 October 2026. Committed review baseline: `3ef8063` (v5.5.0).
+## Release decision on 26 November 2026
+
+Production certification remains open at `2315660`. Local qualification covers creation and execution of a connector on a schedule. Outstanding checks include the final same-tab chat answer, resume tailoring with the intended model, authorized Drive and Sheets operations, artifact reads across instances, and a restore drill in a separate environment. Record the deployed revision and results before advancing the release decision. [Local qualification results](RELEASE_EVIDENCE.md)
+
+## Earlier review
+
+31 October 2026. Committed review baseline: `3ef8063` (v5.5.0).
 **The system is not certified for unrestricted public or enterprise production
 use.** Remaining gates include implementation, concurrency, full-stack behavior,
 and operational evidence. Deployment alone does not close them. Previous

@@ -1,5 +1,11 @@
 # Implementation status
 
+## Devpost update, 26 November 2026
+
+The workspace supports creating API and browser connectors, invoking a named operation from chat, and scheduling a saved operation. A follow-up can claim a returned tab from its parent run, subject to ownership, origin and session availability. The exact-answer browser journey and cloud qualification remain open. [Test results and limits](RELEASE_EVIDENCE.md)
+
+## October baseline
+
 Snapshot: 31 October 2026. Committed baseline: `3ef8063` (v5.5.0).
 This is source status, not a fresh test report. Earlier numerical results belong
 to their original revision/environment; see [release evidence](RELEASE_EVIDENCE.md).

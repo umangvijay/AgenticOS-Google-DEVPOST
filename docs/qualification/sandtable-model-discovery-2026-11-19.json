@@ -1,0 +1,17 @@
+{
+  "project": "agentos-devpost",
+  "location": "global",
+  "identity": "local_adc_unverified_identity",
+  "sdk_version": "2.34.0",
+  "checked_at": "2026-11-19T12:12:15.822839+00:00",
+  "discovery": {
+    "status": "probe_failed",
+    "error_type": "DefaultCredentialsError",
+    "http_status": null
+  },
+  "models": {
+    "gemini-3.8-flash": {
+      "status": "not_probed"
+    }
+  }
+}

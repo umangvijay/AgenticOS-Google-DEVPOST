@@ -17,7 +17,7 @@ async function fixture(page: Page, history: WorkflowRun[]) {
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.pathname === '/health') return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ llm_status: { status: 'vertex' } }) });
-    if (url.origin === `http://localhost:${Number(process.env.E2E_PORT || 3000)}`) return route.continue();
+    if (url.origin === 'http://localhost:3000') return route.continue();
     return route.abort();
   });
   const runs = new Map(history.map(run => [run.run_id, run]));

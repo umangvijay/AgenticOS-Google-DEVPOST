@@ -151,7 +151,7 @@ class FirestoreMCPRepository(BaseMCPRepository):
             await doc.reference.delete()
         return True
 
-    async def cache_tools(self, mcp_id: str, tools: List[Any] = None, *, replace_all: bool = True) -> None:
+    async def cache_tools(self, mcp_id: str, tools: List[Any] = None) -> None:
         if isinstance(mcp_id, list) and tools is None:
             tools = mcp_id
             mcp_id = None
@@ -160,7 +160,7 @@ class FirestoreMCPRepository(BaseMCPRepository):
                 mcp_id = first.get("mcp_id")
         tools = tools or []
         db = await self._get_db()
-        if mcp_id and replace_all:
+        if mcp_id:
             async for doc in db.collection("mcp_tools").where("mcp_id", "==", mcp_id).stream():
                 await doc.reference.delete()
         if not tools:
@@ -244,7 +244,7 @@ class FirestoreMCPRepository(BaseMCPRepository):
             "started_at", direction="DESCENDING").limit(limit)
         return [doc.to_dict() async for doc in query.stream()]
 
-    async def activate_revision_atomic(self, mcp_id, revision_id, expected, actor, *, browser_ready=False):
+    async def activate_revision_atomic(self, mcp_id, revision_id, expected, actor):
         from google.cloud import firestore
         from backend.services.connector_activation import ActivationConflictError
         import uuid
@@ -262,10 +262,7 @@ class FirestoreMCPRepository(BaseMCPRepository):
             previous = (current_doc.to_dict() or {}).get("active_revision_id")
             if expected is not None and (previous or "") != expected:
                 raise ActivationConflictError("Active revision changed")
-            fields = {"active_revision_id": revision_id}
-            if browser_ready:
-                fields["trust_tier"] = "browser_ready"
-            transaction.update(ref, fields)
+            transaction.update(ref, {"active_revision_id": revision_id})
             transaction.create(activation_ref, {"revision_id": revision_id, "previous_revision_id": previous,
                                                 "actor": actor, "created_at": datetime.now(timezone.utc).isoformat()})
             return {"activated": True, "revision_id": revision_id, "previous_revision_id": previous}

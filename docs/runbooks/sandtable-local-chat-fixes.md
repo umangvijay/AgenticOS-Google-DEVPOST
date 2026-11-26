@@ -1,6 +1,6 @@
 # Sandtable local chat repair — 19 November 2026
 
-This runbook describes the Sandtable repairs and how to validate them locally.
+All work in this change is local. No push, cloud build, deployment, traffic update, DNS change, or live infrastructure modification was performed.
 
 ## Behavior
 
@@ -70,18 +70,56 @@ Before any later deployment:
 3. Replace the template's image placeholder with the tested immutable image digest. Cloud Run supplies `PORT=8080` for the template's container port; the standalone server honors it. Existing local Docker defaults remain unchanged.
 4. Separately review API `FRONTEND_BASE_URL`, exact CORS origins, sign-in redirect/origin settings, and frontend access policy. Preserve the current service/traffic until the new service is validated. These are future infrastructure actions and were not performed here.
 
-## Local release checks
+## Safe Git handoff
 
-Run the backend regression tests from the repository root. The connector storage tests also support a local Firestore emulator and a local test PostgreSQL instance.
+The repository was already heavily modified before this task (678 modified/untracked status entries). Many pre-existing files are dependencies of this frontend, including the shared event, model catalog, browser, and execution components. Committing only a few changed files would not reconstruct the locally tested app from the current `main` commit. Conversely, `git add .` would indiscriminately bundle unrelated work.
 
-```sh
-python -m pytest backend/tests/test_{backend_feature_journeys,connector_build_service,readiness_regressions,firestore_catalog,shared_catalog,chat_completion,workflow_data_contracts,vertex_model_configuration,gemini_catalog,phase26_connector_storage,cloudbuild_substitutions}.py -q
-cd frontend
-npm ci
-npm run lint -- --max-warnings=0
-npm test
-npm run build
-E2E_PRODUCTION=1 npx playwright test e2e/sandtable-chat.spec.ts e2e/dashboard-usability.spec.ts --workers=1
+The commands below deliberately use interactive staging. Review and include the prior Sandtable prerequisites you intend to release, along with this task's files. They do not discard work, rewrite history, force-push, or deploy. The final push targets a new review branch, not `main`.
+
+```bash
+cd /Users/umang/projects/AgentOS
+git status --short
+git diff --check
+git branch --show-current
+git remote get-url --push devpost
+git add --interactive
 ```
 
-Set `E2E_PORT` to a free local port if 3000 is occupied. The two browser suites use controlled API and event fixtures.
+The index already contained 162 staged files at the backend repair handoff. Review those too. In interactive staging, use **update** for reviewed tracked files, **add untracked** for reviewed new files, and **patch** when a file contains unrelated edits. Then inspect the exact staged result:
+
+```bash
+git diff --cached --stat
+git diff --cached --check
+git diff --cached
+```
+
+Only after the staged source includes the required existing Sandtable work and the intended repairs:
+
+```bash
+git commit -m "Repair Sandtable chat, agent execution, MCP builds, and Studio generation"
+git show --stat --oneline HEAD
+git push --dry-run devpost HEAD:refs/heads/codex/sandtable-chat-fixes
+git push -u devpost HEAD:refs/heads/codex/sandtable-chat-fixes
+```
+
+The intended review destination is the `devpost` remote at `https://github.com/umangvijay/AgenticOS-Google-DEVPOST.git`. Check that URL and the current branch `codex/sandtable-chat-fixes` before committing. No Git staging, commit, branch creation, or push was performed by this task. Inspect the staged diff for local-only configuration or credentials before committing. The tests below validate the local working tree, not a future partially staged selection.
+
+## Validation
+
+The frontend passed 129 unit tests, 16 production-browser tests, lint with zero warnings, and a production build with type checking. The expanded backend run passed 306 tests with local SQLite and a temporary Firestore emulator. Eight PostgreSQL cases skipped because the test server was unavailable. Browser screenshots were also inspected at desktop and mobile sizes. Existing test/dependency warnings remain (Python deprecations and mocked-environment network noise); there were no test failures. The following commands cover the chat and backend regressions on local storage.
+
+```bash
+cd /Users/umang/projects/AgentOS
+npm run lint --prefix frontend -- --max-warnings=0
+npm test --prefix frontend
+npm run build --prefix frontend
+.venv/bin/python -m pytest backend/tests/test_backend_feature_journeys.py backend/tests/test_connector_build_service.py backend/tests/test_readiness_regressions.py backend/tests/test_firestore_catalog.py backend/tests/test_shared_catalog.py backend/tests/test_chat_completion.py backend/tests/test_workflow_data_contracts.py backend/tests/test_vertex_model_configuration.py backend/tests/test_gemini_catalog.py backend/tests/test_sandtable_release.py backend/tests/test_cloudbuild_substitutions.py -q
+cd frontend
+E2E_PRODUCTION=1 npx playwright test e2e/sandtable-chat.spec.ts e2e/dashboard-usability.spec.ts --workers=1 --reporter=list
+```
+
+The browser suite runs the real production frontend with controlled API/event fixtures; provider and live infrastructure requests are blocked. Backend tests use temporary local storage and mocked generation where needed. Live Gemini generation, production CORS, and a real `sandtable` deployment remain outside this local-only validation.
+
+## Local visual review
+
+Desktop and mobile previews were reviewed from the production browser suite. Latest captures: `/tmp/sandtable-chat-desktop.png`, `/tmp/sandtable-chat-dark.png`, `/tmp/sandtable-chat-mobile-conversation.png`, `/tmp/sandtable-codex-card-expanded.png`, `/tmp/sandtable-settings-fixed.png`, `/tmp/sandtable-integration-fixed.png`, and `/tmp/sandtable-new-chat.png`. These show fixture data, not production content.

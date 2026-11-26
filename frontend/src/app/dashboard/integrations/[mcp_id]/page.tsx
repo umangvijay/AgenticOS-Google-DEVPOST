@@ -71,7 +71,7 @@ export default function IntegrationDetailPage() {
     setActionError("");
     try {
       const result = await testIntegration(mcpId);
-      setTestStatus(result.status === "browser_ready" ? "The public start page opened successfully. Other proposed actions need separate validation." : result.status === "untested" ? "No safe probe was available. This integration has not been verified." : `Live test: ${result.status}`);
+      setTestStatus(result.status === "untested" ? "No safe probe was available. This integration has not been verified." : `Live test: ${result.status}`);
       await load();
     } catch (err) {
       setActionError("Test failed: " + (err instanceof Error ? err.message : String(err)));

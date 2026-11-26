@@ -1,0 +1,24 @@
+{
+  "checked_at": "2026-11-19T12:09:22.926472+00:00",
+  "project": "agentos-devpost",
+  "region": "us-central1",
+  "production_changed": false,
+  "services": {},
+  "errors": [
+    "Cloud read failed: run services describe; check sign-in and IAM",
+    "Cloud read failed: run services describe; check sign-in and IAM",
+    "Cloud read failed: run worker-pools describe; check sign-in and IAM",
+    "Cloud read failed: billing projects describe; check sign-in and IAM"
+  ],
+  "promotion_ready": false,
+  "required_validation": [
+    "Authenticated frontend-to-candidate-API journey, including CORS, sign-in and streaming",
+    "Background workflow completes under the observed worker revision and service account",
+    "API and worker model probes pass for every enabled model with matching allow-lists",
+    "Immutable image digests match the tested source and Cloud Build checks",
+    "Current production frontend remains compatible with the candidate API during rollout",
+    "Billing is active; storage, queues, secret bindings, worker scaling and IAM reviewed",
+    "Re-read traffic and revision fingerprints immediately before any promotion"
+  ],
+  "review_only_commands": {}
+}

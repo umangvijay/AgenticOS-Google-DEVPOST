@@ -3,7 +3,7 @@ import { test, expect, type Page } from '@playwright/test';
 async function fixture(page: Page) {
   const user = { id: 'ui-test', name: 'Local tester', email: 'test@example.invalid', role: 'user' };
   await page.addInitScript(u => localStorage.setItem('agentos_auth', JSON.stringify({ accessToken: 'test', refreshToken: 'test', user: u })), user);
-  await page.route('**/*', route => new URL(route.request().url()).origin === `http://localhost:${Number(process.env.E2E_PORT || 3000)}` ? route.continue() : route.abort());
+  await page.route('**/*', route => new URL(route.request().url()).origin === 'http://localhost:3000' ? route.continue() : route.abort());
   await page.route('**/api/v1/**', route => {
     const path = new URL(route.request().url()).pathname.replace('/api/v1', '');
     const body = path === '/auth/me' ? user : path === '/workflows' ? { workflows: [] } :

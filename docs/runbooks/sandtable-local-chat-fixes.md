@@ -85,3 +85,7 @@ E2E_PRODUCTION=1 npx playwright test e2e/sandtable-chat.spec.ts e2e/dashboard-us
 ```
 
 Set `E2E_PORT` to a free local port if 3000 is occupied. The two browser suites use controlled API and event fixtures.
+
+## Earlier local verification
+
+The original AgentOS checkout recorded 129 frontend unit tests, 16 browser tests and 306 backend tests passing. Eight PostgreSQL cases were skipped in that run. The browser tests used controlled API and event fixtures. See the [original handoff](https://github.com/umangvijay/AgenticOS-Google-DEVPOST/blob/codex/agentos-local-2026-11-26/docs/runbooks/sandtable-local-chat-fixes.md) for that checkout and the [candidate release runbook](sandtable-release.md) for cloud verification.

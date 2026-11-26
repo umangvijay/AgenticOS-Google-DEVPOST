@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuite name="unit_contract" tests="2">
+  <testcase classname="backend.tests.test_x" name="test_other" time="0.1"/>
+  <testcase classname="backend.tests.test_phase21_takeover_deployed"
+            name="test_deployed_takeover" time="0.1">
+    <skipped message="BLOCKED: QUALIFY_BROWSER_APP_URL"/>
+  </testcase>
+</testsuite>

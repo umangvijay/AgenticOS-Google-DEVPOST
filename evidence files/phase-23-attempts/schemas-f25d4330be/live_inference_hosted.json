@@ -1,0 +1,1 @@
+{"exit": 0, "ok": true, "providers": {"vertex": {"run_id": "r1", "model": "m", "provider_request_id": "pr1", "checks": {"workflow": true, "tool_call": true, "usage": true, "cancellation": true, "rotation": true, "revocation": true}}, "bedrock": {"run_id": "r2", "model": "m"}, "azure": {"run_id": "r3", "model": "m"}}}

@@ -1,0 +1,1 @@
+{"workload": "admission", "exit": 0, "rate_limit": {"ok": true, "accepted_total": 12, "ledger_count": 12}, "capacity": {"ok": false, "skipped": true, "reason": "seed failed"}, "ok": true}

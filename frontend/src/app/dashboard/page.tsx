@@ -26,12 +26,11 @@ export default function DashboardPage() {
             <strong>Any HTTP API (no OpenAPI).</strong> “Build MCP tools for [app] so I can [list / get / create …]”
           </li>
           <li>
-            <strong>Website (no API).</strong> Vault → save a short name like <code>mysite-login</code> (username/email + password).
-            Chat: “Create MCP tools for https://…”. Then: “Log in with vault credential mysite-login and open home / use runOnSite …”
+            <strong>Website.</strong> Try “Create MCP tools for YouTube Music.” After the build finishes, ask “Use readStartPage to read the page title.”
           </li>
         </ol>
         <p>
-          The factory can register HTTP tools from OpenAPI or a REST sketch; websites use origin-locked browser tools. CAPTCHA, OTP, and MFA pause for you — Sandtable does not bypass them.
+          Open the integration to see which actions passed their tests. For an existing website integration, choose Run Test to check its public start page.
         </p>
       </details>
     </div>

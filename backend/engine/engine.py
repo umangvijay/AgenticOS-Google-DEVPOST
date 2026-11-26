@@ -1348,6 +1348,7 @@ class WorkflowEngine:
             )
             await maybe_await(self.repo.save_event(event.model_dump(mode="json")))
 
+        context["workflow_engine"] = self
         context["emit_progress"] = _emit_progress
         context["emit_browser_frame"] = _emit_browser_frame
 
@@ -1508,9 +1509,9 @@ class WorkflowEngine:
             _model_started = _time.monotonic()
             try:
                 if agent_id and self.agent_factory:
-                    agent = self.agent_factory.build_agent(agent_id, context=context, model=model_name)
+                    agent = await self.agent_factory.build_for_run(agent_id, context=context, model=model_name)
                     if not agent:
-                        raise ValueError(f"Plugin agent {agent_id} could not be resolved.")
+                        raise ValueError(f"Agent @{agent_id} is unavailable. Check the agent ID and enable it in Agents.")
                 else:
                     from backend.services.embedding_service import GoogleCloudEmbeddingService
                     agent = get_orchestrator_agent(
@@ -1593,6 +1594,8 @@ class WorkflowEngine:
                 rewarded_model = model_name
                 _fallback_latency_ms = (time.monotonic() - _model_started) * 1000
                 break
+            except ApprovalRequiredException:
+                raise
             except Exception as e:
                 last_err = e
                 if gemini_client.is_retryable_model_error(e):
@@ -1602,6 +1605,11 @@ class WorkflowEngine:
                 await adaptive.record(model_name, False, (time.monotonic() - _model_started) * 1000)
                 break
 
+        # A runner may emit progress before a tool pauses or fails. Partial
+        # events are not completion: propagate approvals/build waits and
+        # failures to execute_task so they get their durable task state.
+        if last_err is not None:
+            raise last_err
         if events is None:
             if rewarded_model is not None:
                 await adaptive.record(rewarded_model, False, 0)
@@ -1613,8 +1621,8 @@ class WorkflowEngine:
         # the next candidate instead of completing the task with an empty
         # reply (the comment above already declared the intent; the guard
         # now enforces it).
-        if isinstance(raw, dict) and not str(raw.get("reply") or
-                                             raw.get("message") or "").strip():
+        if not raw or (isinstance(raw, dict) and not str(raw.get("reply") or
+                                             raw.get("message") or "").strip()):
             await adaptive.record(rewarded_model or model_name, False,
                                   (time.monotonic() - _model_started) * 1000)
             raise RuntimeError(
